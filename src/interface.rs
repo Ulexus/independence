@@ -77,8 +77,8 @@ pub fn answer_sentence(text: &str, first: bool) {
     clear_status();
 }
 
-/// Displays one accepted final microphone transcript. Partial transcripts are
-/// deliberately not rendered or retained by this interface.
+/// Displays one accepted microphone transcript (Whisper runs once, after
+/// release).
 ///
 /// The current status is intentionally kept: in voice mode "Thinking..." is
 /// shown on release, before the transcript, and must not be repeated after it.
@@ -165,9 +165,7 @@ fn operational_warning_message(event: &str) -> &'static str {
             "The selected model cannot interpret photos. Choose a vision-capable model to use the camera."
         }
         "audio_to_audio_photo_ignored" => "Camera capture is not available in direct voice mode.",
-        "dictation" | "partial_transcription_failed" => {
-            "Voice recognition could not be completed. Please try again."
-        }
+        "dictation" => "Voice recognition could not be completed. Please try again.",
         "audio_to_audio_capture_failed" | "audio_to_audio_recording_failed" => {
             "Voice capture could not be completed. Please try again."
         }

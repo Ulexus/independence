@@ -133,6 +133,19 @@ Not yet seen in a real voice session.
   local Ollama: the warm-up loaded `qwen3-vl:4b-instruct` in 4.3 s and kept
   it loaded; the unload request returned `done_reason: unload`.
 
+### Removed: live partial transcription (owner request, 2026-12-02)
+
+The laptop and `raspberry-pi` profiles re-transcribed the recording every
+750 ms while ENTER was held. Those partial transcripts were no longer shown
+or logged anywhere, so the work only competed for the CPU with the real
+transcription. It is removed entirely: the 750 ms tick, recording snapshots
+(`DictationEvent::RecordingSnapshot*`, `RecordingHandle::snapshot`, the
+capture thread's snapshot command), partial recognition workers and events,
+`TranscriptionKind::Partial`, and the `live_partial_transcription` profile
+setting. Whisper now runs once, after release, on every device. Tests: the
+two partial-transcription tests were removed; one now checks that nothing is
+transcribed while ENTER is held and Whisper runs exactly once after release.
+
 ## 9. Owner decisions (2026-12-02)
 
 1. A Piper failure at startup or while running stops Independence.

@@ -135,9 +135,6 @@ pub trait Recorder: Send + Sync {
 pub trait RecordingHandle: Send {
     fn finish(&self);
     fn cancel(&self);
-    /// Requests a best-effort in-memory audio snapshot while capture remains
-    /// active. Backends that cannot support it keep the default no-op.
-    fn snapshot(&self) {}
     fn wait(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
@@ -464,10 +461,6 @@ impl RecordingHandle for CpalRecordingHandle {
         let _ = self.command_sender.send(CaptureCommand::Cancel);
     }
 
-    fn snapshot(&self) {
-        let _ = self.command_sender.send(CaptureCommand::Snapshot);
-    }
-
     fn wait(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let CpalRecordingHandle { task, .. } = *self;
         Box::pin(async move {
@@ -480,7 +473,6 @@ impl RecordingHandle for CpalRecordingHandle {
 enum CaptureCommand {
     Finish,
     Cancel,
-    Snapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -617,27 +609,6 @@ fn wait_for_finish(
             Ok(CaptureCommand::Cancel) | Err(RecvTimeoutError::Disconnected) => {
                 return Ok(FinishReason::Cancelled);
             }
-            Ok(CaptureCommand::Snapshot) => {
-                // Partial recognition is opportunistic. In particular, an
-                // early or quiet clip has no useful audio yet; leave final
-                // capture validation authoritative and keep recording. Send
-                // an acknowledgement either way so voice mode can retry once
-                // speech begins instead of treating this request as pending.
-                // This thread copies its own buffer, so a snapshot can never
-                // make the real-time callback lose audio.
-                let sample_rate = recording.sample_rate;
-                let event = match recording
-                    .snapshot()
-                    .and_then(|samples| prepare_for_whisper(samples, sample_rate))
-                {
-                    Ok(audio) => DictationEvent::RecordingSnapshot {
-                        recording_id,
-                        audio,
-                    },
-                    Err(_) => DictationEvent::RecordingSnapshotUnavailable { recording_id },
-                };
-                let _ = event_sender.blocking_send(event);
-            }
             Err(RecvTimeoutError::Timeout) => {
                 let whole_seconds = started.elapsed().as_secs();
                 if whole_seconds > last_reported_second {
@@ -655,9 +626,7 @@ fn wait_for_finish(
 fn command_requests_cancel(commands: &Receiver<CaptureCommand>) -> bool {
     match commands.try_recv() {
         Ok(CaptureCommand::Cancel) | Err(TryRecvError::Disconnected) => true,
-        Ok(CaptureCommand::Finish) | Ok(CaptureCommand::Snapshot) | Err(TryRecvError::Empty) => {
-            false
-        }
+        Ok(CaptureCommand::Finish) | Err(TryRecvError::Empty) => false,
     }
 }
 
@@ -789,14 +758,6 @@ impl CaptureRecording {
             return Some(failure);
         }
         None
-    }
-
-    fn snapshot(&mut self) -> Result<Vec<f32>, String> {
-        self.drain();
-        if let Some(failure) = self.integrity_failure() {
-            return Err(failure.message);
-        }
-        Ok(self.samples.clone())
     }
 
     /// Call only after the stream has been dropped, so no further samples can
@@ -985,11 +946,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::{AtomicBool, Ordering},
-        thread,
-        time::Duration,
-    };
+    use std::{sync::atomic::Ordering, time::Duration};
 
     use super::{
         CaptureFailureClass, MIN_RECORDING_DURATION, RecordingResult, WHISPER_SAMPLE_RATE,
@@ -1007,36 +964,6 @@ mod tests {
             }
             RecordingResult::Failed(failure) => panic!("unexpected failure: {:?}", failure.class),
         }
-    }
-
-    #[test]
-    fn concurrent_snapshots_never_make_the_callback_drop_audio() {
-        // Reproduces the Pi failure shape: the "callback" keeps pushing while
-        // the capture thread repeatedly copies the recording for live
-        // transcription. With the old shared lock, contention dropped frames
-        // and failed the whole recording.
-        let (mut producer, mut recording) = capture_channel(RATE, RATE as usize * 30).unwrap();
-        let total_frames = RATE as usize * 3;
-        let done = std::sync::Arc::new(AtomicBool::new(false));
-        let callback_done = done.clone();
-        let callback = thread::spawn(move || {
-            let block: Vec<i16> = (0..160).map(|index| (index * 100) as i16).collect();
-            for _ in 0..(total_frames / block.len()) {
-                producer.push_frames(&block, 1);
-                thread::sleep(Duration::from_micros(200));
-            }
-            callback_done.store(true, Ordering::Release);
-        });
-        let mut snapshots = 0;
-        while !done.load(Ordering::Acquire) {
-            let snapshot = recording.snapshot().expect("snapshot must not fail");
-            assert!(snapshot.len() <= total_frames);
-            snapshots += 1;
-        }
-        callback.join().unwrap();
-        assert!(snapshots > 1);
-        let samples = expect_samples(recording.finish());
-        assert_eq!(samples.len(), total_frames, "every pushed frame is kept");
     }
 
     #[test]

@@ -178,26 +178,22 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<String, TranscriptionError>;
 }
 
-/// The UI purpose of a recognizer call. Both paths use the same local
-/// Whisper model, but partial previews must remain distinguishable from the
-/// final submission in telemetry.
+/// The purpose of a recognizer call. Whisper runs once, on the final
+/// recording after ENTER is released; the kind names that in telemetry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TranscriptionKind {
-    Partial,
     Final,
 }
 
 impl TranscriptionKind {
     fn operation(self) -> &'static str {
         match self {
-            Self::Partial => "whisper.partial.recognition",
             Self::Final => "whisper.final.recognition",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Partial => "partial",
             Self::Final => "final",
         }
     }

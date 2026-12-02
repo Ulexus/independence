@@ -65,6 +65,11 @@ colour in a terminal (`cargo test --lib waterfall::tests::preview -- --ignored
 --nocapture` shows samples). It is never spoken and contains timings only.
 See [logging](docs/logging.md#timing-waterfall).
 
+Whisper now runs once, after you release ENTER, on every device. The laptop
+used to re-transcribe the recording every 750 ms while ENTER was held, for a
+live transcript that was no longer shown anywhere; that work competed with
+the real transcription and has been removed.
+
 On the laptop, voice mode now loads the Ollama model at startup (and reads
 the system prompt once), keeps it loaded while Independence runs instead of
 letting Ollama drop it after 5 idle minutes, and unloads it when voice mode

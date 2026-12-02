@@ -3,7 +3,7 @@
 //! This mode deliberately shares the existing physical controls, CPAL capture
 //! adapter, controller turn authorization, cancellation tokens, telemetry,
 //! and Rodio output adapter. It does **not** construct Whisper, Piper, HAL,
-//! partial transcription, a camera service, or text conversation history.
+//! a camera service, or text conversation history.
 //! One released recording becomes one direct-audio request and, only if the
 //! controller still authorizes its result, one WAV playback request.
 
@@ -763,8 +763,6 @@ impl AudioToAudioRuntime {
                 }
             }
             DictationEvent::RecordingElapsed { .. }
-            | DictationEvent::RecordingSnapshot { .. }
-            | DictationEvent::RecordingSnapshotUnavailable { .. }
             | DictationEvent::TranscriptReady { .. }
             | DictationEvent::TranscriptionCancelled { .. }
             | DictationEvent::TranscriptionFailed { .. } => {}

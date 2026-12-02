@@ -209,6 +209,5 @@ run.
 
 "Listening...", "Transcribing...", and "Asking the local model..." are
 terminal status lines and are never
-spoken. A failed live partial transcription (laptop only) is recorded as the
-diagnostic event `partial_transcription_failed` and is not shown in the
-terminal, because it does not affect the final transcript.
+spoken. Whisper runs once, after ENTER is released; nothing is transcribed
+while it is held.
