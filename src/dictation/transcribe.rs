@@ -462,6 +462,62 @@ mod tests {
         cancellation_callback_data, transcription_cancelled_callback, without_non_speech_markers,
     };
 
+    /// Times one transcription of a 16 kHz mono 16-bit WAV under different
+    /// settings. Run with:
+    /// `INDEPENDENCE_WHISPER_BENCH_WAV=question.wav cargo test --release
+    /// whisper_speed_benchmark -- --ignored --nocapture`
+    /// (`INDEPENDENCE_WHISPER_MODEL` picks the model; base.en by default).
+    #[test]
+    #[ignore = "needs a Whisper model and a WAV; prints timings"]
+    fn whisper_speed_benchmark() {
+        use std::time::Instant;
+        use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+        let wav = std::env::var("INDEPENDENCE_WHISPER_BENCH_WAV").expect("set the WAV path");
+        let model = std::env::var("INDEPENDENCE_WHISPER_MODEL")
+            .unwrap_or_else(|_| "local-data/whisper/ggml-base.en.bin".into());
+        let bytes = std::fs::read(&wav).unwrap();
+        let samples: Vec<f32> = bytes[44..]
+            .chunks_exact(2)
+            .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
+            .collect();
+        whisper_rs::install_logging_hooks();
+
+        let started = Instant::now();
+        let context =
+            WhisperContext::new_with_params(&model, WhisperContextParameters::default()).unwrap();
+        eprintln!(
+            "model {model}: {:.1}s of audio; load {:?}",
+            samples.len() as f32 / 16_000.0,
+            started.elapsed()
+        );
+
+        for (threads, audio_ctx) in [(4, 1500), (8, 1500), (16, 1500), (8, 768), (8, 512)] {
+            let started = Instant::now();
+            let mut state = context.create_state().unwrap();
+            let state_time = started.elapsed();
+            let mut parameters = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            parameters.set_language(Some("en"));
+            parameters.set_no_context(true);
+            parameters.set_no_timestamps(true);
+            parameters.set_print_progress(false);
+            parameters.set_print_realtime(false);
+            parameters.set_print_timestamps(false);
+            parameters.set_n_threads(threads);
+            parameters.set_audio_ctx(audio_ctx);
+            let decode_started = Instant::now();
+            state.full(parameters, &samples).unwrap();
+            let text = (0..state.full_n_segments())
+                .filter_map(|segment| state.get_segment(segment))
+                .filter_map(|segment| segment.to_str().ok().map(str::to_owned))
+                .collect::<String>();
+            eprintln!(
+                "threads {threads:>2}, window {audio_ctx:>4}: state {state_time:>9.1?}, transcribe {:>9.1?}  {text}",
+                decode_started.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn whisper_languages_are_checked_against_whisper_cpp() {
         use super::WhisperLanguage;
