@@ -182,6 +182,12 @@ impl OllamaConfig {
             .map_err(|error| ThinkError::InvalidEndpoint(error.to_string()))
     }
 
+    fn generate_url(&self) -> Result<Url, ThinkError> {
+        self.endpoint
+            .join("api/generate")
+            .map_err(|error| ThinkError::InvalidEndpoint(error.to_string()))
+    }
+
     fn show_url(&self) -> Result<Url, ThinkError> {
         self.endpoint
             .join("api/show")
@@ -201,7 +207,14 @@ pub struct OllamaClient {
     capabilities: Arc<RwLock<Option<ModelCapabilities>>>,
     /// The system message sent with every chat request.
     instructions: Arc<str>,
+    /// Ask Ollama to keep the model in memory instead of unloading it after
+    /// five idle minutes (voice mode on the laptop; never sent to the Hailo
+    /// bridge).
+    keep_model_loaded: bool,
 }
+
+/// Ollama's "keep this model loaded" value: -1 means until told otherwise.
+const KEEP_LOADED: i64 = -1;
 
 /// A complete non-streaming Ollama answer plus optional server-reported
 /// execution statistics. These fields are absent on older servers and that is
@@ -278,6 +291,7 @@ impl OllamaClient {
             config,
             capabilities: Arc::new(RwLock::new(None)),
             instructions: Arc::from(TEACHER_INSTRUCTIONS),
+            keep_model_loaded: false,
         })
     }
 
@@ -289,6 +303,66 @@ impl OllamaClient {
 
     pub fn instructions(&self) -> &str {
         &self.instructions
+    }
+
+    /// Keeps the model in Ollama's memory between questions (see
+    /// [`OllamaClient::warm_up`] and [`OllamaClient::unload`]).
+    pub fn keeping_model_loaded(mut self) -> Self {
+        self.keep_model_loaded = true;
+        self
+    }
+
+    fn keep_alive(&self) -> Option<i64> {
+        self.keep_model_loaded.then_some(KEEP_LOADED)
+    }
+
+    /// Loads the model and reads the fixed system message once, before anyone
+    /// asks anything, so the first question is as fast as the rest. Sends only
+    /// the system message and asks for one token. Returns how long Ollama
+    /// spent loading the model, when it reports it.
+    pub async fn warm_up(&self) -> Result<Option<u64>, ThinkError> {
+        let endpoint = self.config.chat_url()?;
+        let request = ChatRequest {
+            model: self.config.model.clone(),
+            messages: vec![ChatMessage::system(&self.instructions)],
+            stream: false,
+            keep_alive: self.keep_alive(),
+            options: Some(serde_json::json!({ "num_predict": 1 })),
+        };
+        let response = self
+            .http
+            .post(endpoint.clone())
+            .json(&request)
+            .send()
+            .await
+            .map_err(|source| ThinkError::Request { endpoint, source })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(http_error(status, response).await);
+        }
+        let warmed = response
+            .json::<WarmUpResponse>()
+            .await
+            .map_err(ThinkError::InvalidResponse)?;
+        Ok(warmed.load_duration.map(|ns| ns / 1_000_000))
+    }
+
+    /// Tells Ollama to unload the model now (voice mode quitting), freeing its
+    /// memory. Sends only the model name.
+    pub async fn unload(&self) -> Result<(), ThinkError> {
+        let endpoint = self.config.generate_url()?;
+        let response = self
+            .http
+            .post(endpoint.clone())
+            .json(&serde_json::json!({ "model": self.config.model, "keep_alive": 0 }))
+            .send()
+            .await
+            .map_err(|source| ThinkError::Request { endpoint, source })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(http_error(status, response).await);
+        }
+        Ok(())
     }
 
     pub fn model(&self) -> &str {
@@ -305,6 +379,8 @@ impl OllamaClient {
             model: self.config.model.clone(),
             messages: vec![ChatMessage::system(&self.instructions)],
             stream: false,
+            keep_alive: None,
+            options: None,
         };
         let response = self
             .http
@@ -588,7 +664,7 @@ impl OllamaClient {
                 ]),
             )
         });
-        let request = ChatRequest::new(
+        let mut request = ChatRequest::new(
             &self.config.model,
             &self.instructions,
             history,
@@ -596,6 +672,7 @@ impl OllamaClient {
             &encoded_images,
             stream,
         );
+        request.keep_alive = self.keep_alive();
         if let Some(stage) = preparation {
             stage.finish("completed", telemetry::Fields::new());
         }
@@ -969,6 +1046,15 @@ struct ChatRequest {
     model: String,
     messages: Vec<ChatMessage>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_alive: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct WarmUpResponse {
+    load_duration: Option<u64>,
 }
 
 impl ChatRequest {
@@ -994,6 +1080,8 @@ impl ChatRequest {
             model: model.to_owned(),
             messages,
             stream,
+            keep_alive: None,
+            options: None,
         }
     }
 }
@@ -1198,6 +1286,100 @@ mod tests {
             .iter()
             .map(|line| format!("{line}\n"))
             .collect::<String>()
+    }
+
+    #[tokio::test]
+    async fn warm_up_loads_the_model_with_only_the_system_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_json(json!({
+                "model": "test-model",
+                "stream": false,
+                "messages": [{"role": "system", "content": TEACHER_INSTRUCTIONS}],
+                "keep_alive": -1,
+                "options": {"num_predict": 1}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "Ok"},
+                "done": true,
+                "done_reason": "length",
+                "load_duration": 4_329_917_663u64
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let load_ms = within_test_timeout(client(&server).keeping_model_loaded().warm_up())
+            .await
+            .unwrap();
+        assert_eq!(load_ms, Some(4_329));
+    }
+
+    #[tokio::test]
+    async fn a_failed_warm_up_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "error": "model 'test-model' not found"
+            })))
+            .mount(&server)
+            .await;
+        assert!(
+            within_test_timeout(client(&server).keeping_model_loaded().warm_up())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn questions_ask_ollama_to_keep_the_model_loaded_only_when_told_to() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_json(json!({
+                "model": "test-model",
+                "stream": false,
+                "messages": [
+                    {"role": "system", "content": TEACHER_INSTRUCTIONS},
+                    {"role": "user", "content": "hello"}
+                ],
+                "keep_alive": -1
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "Hi."},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let answer = within_test_timeout(client(&server).keeping_model_loaded().answer(
+            &[],
+            "hello",
+            &[],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(answer.text, "Hi.");
+        // Without `keeping_model_loaded` (the Hailo bridge) no keep_alive is
+        // sent: the exact-body test for streaming below has none.
+    }
+
+    #[tokio::test]
+    async fn unload_asks_ollama_to_free_the_model_now() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/generate"))
+            .and(body_json(json!({"model": "test-model", "keep_alive": 0})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "test-model", "done": true, "done_reason": "unload"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        within_test_timeout(client(&server).unload()).await.unwrap();
     }
 
     #[tokio::test]

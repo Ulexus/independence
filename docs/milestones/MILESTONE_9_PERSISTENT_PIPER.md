@@ -98,7 +98,42 @@ with three questions, one Escape mid-answer, and Ctrl-C to quit. Compare
 `piper_worker_ready load_ms`, and confirm `pgrep -f piper_worker` finds nothing
 after exit.
 
-## 8. Owner decisions (2026-12-02)
+## 8. Addendum: timing waterfall (owner request, 2026-12-02)
+
+Every voice request that reached the model now ends with a coloured waterfall
+(hear / model / speak rows from ENTER release; ◆ sentence ready; │ sentence
+boundary; ··· speech waiting, with the cause; ✕ cancel or failure). Always on,
+printed per request, no session summary, no text line.
+
+- `src/telemetry.rs`: `Interaction::mark_each` (repeated milestones, written
+  to telemetry as `repeated_milestones_ms`), `Interaction::on_complete`, and
+  a public `Timeline` snapshot given to the hook at completion.
+- `src/app.rs`: marks `answer.sentence_ready` per streamed sentence; each
+  voice draft's interaction prints the waterfall when it completes.
+- `src/waterfall.rs` (new): pure rendering, sized to the terminal width.
+- `src/interface.rs`: `timings()`, dimmed in a terminal.
+
+Privacy: timings, stage names, photo count, and ENTER hold time only.
+
+Tested: 8 rendering tests (answer, Piper-caused gap, cancel, failure, never
+reached the model, narrow/wide terminals, axis steps, very short request) and
+one voice-runtime test that the chart prints only after the answer is spoken.
+Not yet seen in a real voice session.
+
+### Revision (owner request, 2026-12-02)
+
+- One row per model: `whisper`, `model`, `piper`, `speaker`. The model row
+  shows ░ loading (Ollama's `load_duration`), █ "processing" (renamed from
+  "reading"/"thinking"; "processing + photo" with a photo), ▒ writing.
+- "First words" is measured from releasing ENTER to the first audio (owner
+  decision after trying "after Whisper").
+- Laptop (Ollama) voice mode warms the model up at startup (system message
+  only, one token; fatal if it fails), sends `keep_alive: -1` with every
+  request, and unloads the model when voice mode ends. Verified against the
+  local Ollama: the warm-up loaded `qwen3-vl:4b-instruct` in 4.3 s and kept
+  it loaded; the unload request returned `done_reason: unload`.
+
+## 9. Owner decisions (2026-12-02)
 
 1. A Piper failure at startup or while running stops Independence.
 2. No restart and no per-sentence fallback.

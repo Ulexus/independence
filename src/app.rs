@@ -492,20 +492,35 @@ pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), A
             (VoicePipeline::TranscribeAndSpeak, ModelBackend::Ollama | ModelBackend::HailoVlm) => {
                 // Voice answers are spoken, so the system message asks for
                 // short spoken sentences (typed mode keeps the plain prompt).
-                let client = configured_ollama_client(&resolved)?
+                let backend = resolved.backend;
+                let mut client = configured_ollama_client(&resolved)?
                     .with_instructions(crate::think::voice_instructions());
-                discover_model_capabilities(&client, resolved.backend).await;
-                if resolved.backend == ModelBackend::HailoVlm {
+                if backend == ModelBackend::Ollama {
+                    client = client.keeping_model_loaded();
+                }
+                discover_model_capabilities(&client, backend).await;
+                if backend == ModelBackend::HailoVlm {
                     prime_voice_instructions(&client).await;
+                } else {
+                    // Like Piper, the model is loaded before "Voice mode is
+                    // ready", and voice mode does not start without it.
+                    warm_up_model(&client).await?;
                 }
-                let camera = camera_service_for(resolved.camera_backend);
-                if resolved.require_camera {
-                    // Checked before the microphone, speaker, or Whisper are
-                    // opened: on the Hailo Pi, a missing camera is a setup
-                    // fault to fix now, not something to discover on `P`.
-                    require_working_camera(&camera).await?;
+                let result = async {
+                    let camera = camera_service_for(resolved.camera_backend);
+                    if resolved.require_camera {
+                        // Checked before the microphone, speaker, or Whisper are
+                        // opened: on the Hailo Pi, a missing camera is a setup
+                        // fault to fix now, not something to discover on `P`.
+                        require_working_camera(&camera).await?;
+                    }
+                    run_transcribe_and_speak(resolved, client.clone(), camera).await
                 }
-                run_transcribe_and_speak(resolved, client, camera).await
+                .await;
+                if backend == ModelBackend::Ollama {
+                    unload_model(&client).await;
+                }
+                result
             }
             (VoicePipeline::TranscribeAndSpeak, backend) => Err(AppError::UnsupportedPipeline {
                 backend: backend.label(),
@@ -554,6 +569,42 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Loads the laptop model in Ollama and reads the fixed voice system message
+/// once, so the first question does not pay for either.
+async fn warm_up_model(client: &OllamaClient) -> Result<(), AppError> {
+    let started = std::time::Instant::now();
+    let load_ms = client.warm_up().await.map_err(AppError::ModelWarmUp)?;
+    let warm_up_ms = started.elapsed().as_millis() as u64;
+    tracing::info!(
+        target: "process",
+        event = "model_warmed_up",
+        model = client.model(),
+        load_ms = ?load_ms,
+        warm_up_ms,
+        "process"
+    );
+    telemetry::run_event(
+        "ollama.warm_up",
+        "ready",
+        telemetry::fields([
+            ("load_ms", serde_json::json!(load_ms)),
+            ("warm_up_ms", serde_json::json!(warm_up_ms)),
+        ]),
+    );
+    Ok(())
+}
+
+/// Frees the model's memory in Ollama when voice mode ends. A failure only
+/// means Ollama keeps it loaded, so it is logged, not raised.
+async fn unload_model(client: &OllamaClient) {
+    let outcome = match client.unload().await {
+        Ok(()) => "unloaded",
+        Err(_) => "unload_failed",
+    };
+    tracing::info!(target: "process", event = "model_unload", outcome, "process");
+    telemetry::run_event("ollama.unload", outcome, telemetry::Fields::new());
 }
 
 /// Asks the Hailo bridge to load the (fixed, non-private) voice system
@@ -1285,6 +1336,9 @@ impl VoiceDraft {
     fn new(id: u64) -> Self {
         let interaction = telemetry::start_interaction("voice", Some(id));
         interaction.mark("voice.enter_pressed");
+        // Every voice request ends with its timing waterfall, drawn from the
+        // same timeline telemetry records.
+        interaction.on_complete(crate::waterfall::print);
         Self {
             id,
             recording_id: None,
@@ -2407,12 +2461,14 @@ async fn stream_answer_sentences(
                     first = false;
                     interaction.mark_first("answer.first_sentence_ready");
                 }
+                interaction.mark_each("answer.sentence_ready");
                 let _ = event_sender
                     .send(Event::TurnPartial { id, text: sentence })
                     .await;
             }
         }
         if let Some(rest) = splitter.finish() {
+            interaction.mark_each("answer.sentence_ready");
             let _ = event_sender
                 .send(Event::TurnPartial { id, text: rest })
                 .await;
@@ -2684,6 +2740,11 @@ pub enum AppError {
 
     #[error("could not resolve the hardware profile: {0}")]
     Profile(#[source] profile::ProfileError),
+
+    #[error(
+        "could not load the local model in Ollama: {0}. Check that Ollama is running and the model is pulled (`ollama list`)"
+    )]
+    ModelWarmUp(#[source] ThinkError),
 
     #[error("could not start local speech (Piper): {0}")]
     Speech(#[source] speak::SpeechStartError),
@@ -4914,6 +4975,70 @@ mod tests {
         );
         assert!(harness.runtime.pending_answer_speech.is_empty());
         assert_eq!(harness.runtime.controller.accepted_history().len(), 1);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn each_voice_request_ends_with_its_timing_waterfall() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "A spoken answer."},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .mount(&server)
+            .await;
+
+        let mut harness = voice_harness(
+            &server,
+            ["a question to time".to_owned()],
+            unused_camera_service(),
+        );
+        crate::interface::test_terminal::start();
+        harness.submit_next_transcript().await;
+        let event = harness.main_events.recv().await.expect("mock completion");
+        assert!(harness.runtime.handle_main_event(event).await);
+        assert!(
+            !crate::interface::test_terminal::lines()
+                .iter()
+                .any(|line| line.starts_with("⏱")),
+            "nothing is drawn until the answer has been spoken"
+        );
+        let utterance_id = *harness
+            .runtime
+            .pending_answer_speech
+            .keys()
+            .next()
+            .expect("accepted voice answer queues one speech request");
+        assert!(
+            harness
+                .runtime
+                .handle_speech_event(SpeechEvent {
+                    utterance_id,
+                    owner: SpeechOwner::Turn(TurnId::new(1)),
+                    outcome: SpeechOutcome::Played,
+                })
+                .await
+        );
+
+        let lines = crate::interface::test_terminal::lines();
+        let chart = lines
+            .iter()
+            .position(|line| line.starts_with("⏱ held"))
+            .expect("the waterfall is printed");
+        assert!(lines[chart + 2].starts_with("  whisper"));
+        assert!(lines[chart + 3].starts_with("  model"));
+        assert!(lines[chart + 4].starts_with("  piper"));
+        assert!(lines[chart + 5].starts_with("  speaker"));
+        assert!(lines[chart + 6].contains("▲ done"));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("a question to time") && line.starts_with("  ")),
+            "the chart contains timings only"
+        );
         harness.runtime.shutdown().await;
     }
 

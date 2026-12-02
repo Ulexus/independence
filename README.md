@@ -41,6 +41,36 @@ program: if it fails to load, crashes, or hangs on a sentence, Independence
 stops with an error. See [the milestone](docs/milestones/MILESTONE_9_PERSISTENT_PIPER.md)
 and [why Piper stays running](LEARNING.md#why-piper-stays-running-milestone-9).
 
+Every voice request now ends with a timing waterfall, one row per model,
+measured from the moment ENTER is released (an example from the tests, with a
+cold start):
+
+```text
+⏱ held 3.2s · 1 photo   ░ loading  █ processing + photo  ▒ writing  ◆ sentence
+           0s     1s      2s      3s      4s      5s     6s      7s      8s      9s      10s
+  whisper  ░███████████
+  model               ░░░░░░░░░███▒▒▒▒▒▒◆▒▒▒▒▒▒▒▒▒◆▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒◆▒
+  piper                                 ██        █                 █
+  speaker                                ▓▓▓▓▓▓▓▓▓▓▓▓│▓▓▓▓▓▓▓▓······▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+                                                              ↑ waited 0.8s for the model
+                                         ▲ first words 3.9s after release               ▲ done 10.0s
+```
+
+`whisper` is transcription, `model` is the language model (░ loading, █
+processing your question, and the photo when there is one, ▒ writing, ◆ a
+sentence ready), `piper` is turning each sentence into audio, and `speaker` is
+playback (│ between sentences, ··· where speech waited). "First words" counts
+from releasing ENTER to the first audio. Each part has its own
+colour in a terminal (`cargo test --lib waterfall::tests::preview -- --ignored
+--nocapture` shows samples). It is never spoken and contains timings only.
+See [logging](docs/logging.md#timing-waterfall).
+
+On the laptop, voice mode now loads the Ollama model at startup (and reads
+the system prompt once), keeps it loaded while Independence runs instead of
+letting Ollama drop it after 5 idle minutes, and unloads it when voice mode
+ends. Your first question is no longer the slow one; if the model cannot be
+loaded, voice mode does not start.
+
 Since Milestone 8 (not a milestone of its own): the Piper voice, the Whisper
 model, and the language Whisper listens for can be chosen at launch
 (`--tts-model`, `--whisper-model`, `--whisper-language`, or matching

@@ -12,3 +12,4 @@ pub mod see;
 pub mod speak;
 pub mod telemetry;
 pub mod think;
+pub mod waterfall;

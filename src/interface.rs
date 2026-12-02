@@ -97,6 +97,25 @@ pub fn status(message: &str) {
     });
 }
 
+/// Whether output may use colour: a real terminal, and `NO_COLOR` unset.
+pub fn styled_output() -> bool {
+    !cfg!(test)
+        && io::IsTerminal::is_terminal(&io::stdout())
+        && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// Displays a request's timing waterfall (already coloured by the caller when
+/// allowed). It is diagnostics, not something Independence says: never spoken.
+pub fn timings(lines: &[String]) {
+    write_terminal(|writer| {
+        for line in lines {
+            write!(writer, "{line}\r\n")?;
+        }
+        Ok(())
+    });
+    clear_status();
+}
+
 /// Displays an informational user-facing message that should not be deduped.
 pub fn notice(message: &str) {
     write_terminal(|writer| write_text(writer, message));
