@@ -769,7 +769,10 @@ async fn run_transcribe_and_speak(
     // application-owned inference task.
     input.shutdown();
     runtime.shutdown().await;
-    Ok(())
+    match runtime.fatal_error.take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 enum VoiceEvent {
@@ -1253,6 +1256,9 @@ struct VoiceRuntime {
     pending_answer_speech: HashMap<speak::UtteranceId, Interaction>,
     next_draft_id: u64,
     next_partial_sequence: u64,
+    /// Set when something that must work has failed (Piper). The voice loop
+    /// stops and voice mode returns this error instead of carrying on mute.
+    fatal_error: Option<AppError>,
 }
 
 struct VoiceDraft {
@@ -1384,6 +1390,7 @@ impl VoiceRuntime {
             pending_answer_speech: HashMap::new(),
             next_draft_id: 1,
             next_partial_sequence: 1,
+            fatal_error: None,
         }
     }
 
@@ -1746,6 +1753,17 @@ impl VoiceRuntime {
     /// Handles a worker fact. The speech worker never manipulates microphone
     /// or draft state; it only reports how an accepted answer's audio ended.
     async fn handle_speech_event(&mut self, event: speak::SpeechEvent) -> bool {
+        let keep_running = self.record_speech_outcome(event);
+        if let speak::SpeechOutcome::SynthesisFailed(reason) = event.outcome {
+            // Piper is part of the application: if it cannot speak, stop with
+            // an error instead of answering some questions in silence.
+            self.fatal_error = Some(AppError::SpeechFailed(reason));
+            return false;
+        }
+        keep_running
+    }
+
+    fn record_speech_outcome(&mut self, event: speak::SpeechEvent) -> bool {
         if let Some(interaction) = self.pending_answer_speech.remove(&event.utterance_id) {
             // The controller has already accepted and displayed the answer.
             // This terminal worker fact only finishes its independently
@@ -1755,14 +1773,14 @@ impl VoiceRuntime {
                     interaction.mark("speech.final_answer.playback_completed");
                     interaction.complete("accepted_text_spoken", telemetry::Fields::new());
                 }
-                speak::SpeechOutcome::SynthesisFailed | speak::SpeechOutcome::PlaybackFailed => {
+                speak::SpeechOutcome::SynthesisFailed(_) | speak::SpeechOutcome::PlaybackFailed => {
                     interaction.event(
                         "speech.final_answer",
                         "failed",
                         telemetry::fields([(
                             "delivery_stage",
                             serde_json::json!(match event.outcome {
-                                speak::SpeechOutcome::SynthesisFailed => "synthesis",
+                                speak::SpeechOutcome::SynthesisFailed(_) => "synthesis",
                                 speak::SpeechOutcome::PlaybackFailed => "playback",
                                 speak::SpeechOutcome::Played | speak::SpeechOutcome::Cancelled => {
                                     unreachable!("the surrounding match excluded this outcome")
@@ -2667,8 +2685,13 @@ pub enum AppError {
     #[error("could not resolve the hardware profile: {0}")]
     Profile(#[source] profile::ProfileError),
 
-    #[error("could not start the local speech worker: {0}")]
-    Speech(#[source] io::Error),
+    #[error("could not start local speech (Piper): {0}")]
+    Speech(#[source] speak::SpeechStartError),
+
+    #[error(
+        "local speech (Piper) failed while speaking ({0}); Independence stopped. See the log for details"
+    )]
+    SpeechFailed(&'static str),
 
     #[error("the selected Piper voice cannot run offline: {0}")]
     VoiceNotOffline(#[source] speak::tts::SynthesisError),
@@ -4891,6 +4914,51 @@ mod tests {
         );
         assert!(harness.runtime.pending_answer_speech.is_empty());
         assert_eq!(harness.runtime.controller.accepted_history().len(), 1);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn piper_failing_to_speak_stops_voice_mode_with_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "A spoken answer."},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .mount(&server)
+            .await;
+
+        let mut harness = voice_harness(
+            &server,
+            ["question whose answer Piper cannot speak".to_owned()],
+            unused_camera_service(),
+        );
+        harness.submit_next_transcript().await;
+        let event = harness.main_events.recv().await.expect("mock completion");
+        assert!(harness.runtime.handle_main_event(event).await);
+        let utterance_id = *harness
+            .runtime
+            .pending_answer_speech
+            .keys()
+            .next()
+            .expect("accepted voice answer queues one speech request");
+
+        // Unlike a missing speaker (above), a Piper failure ends the loop.
+        assert!(
+            !harness
+                .runtime
+                .handle_speech_event(SpeechEvent {
+                    utterance_id,
+                    owner: SpeechOwner::Turn(TurnId::new(1)),
+                    outcome: SpeechOutcome::SynthesisFailed("worker_stopped"),
+                })
+                .await
+        );
+        let error = harness.runtime.fatal_error.take().expect("fatal error");
+        assert!(matches!(error, AppError::SpeechFailed("worker_stopped")));
+        assert!(error.to_string().contains("worker_stopped"));
         harness.runtime.shutdown().await;
     }
 

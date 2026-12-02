@@ -112,6 +112,25 @@ no audio, transcript, or answer text. If a non-English language is paired with
 an English-only Whisper model, the first transcription fails with
 `failure_class=english_only_model` (normally the launch refuses this first).
 
+## Piper worker
+
+Piper runs as one long-lived local process. At startup a `piper_worker_ready`
+line (and `piper.worker.start` telemetry) records `load_ms` (loading the voice
+and speaking one warm-up word) and `startup_ms` (including starting Python).
+`piper_worker_stopped` is logged when speech shuts down. Each sentence still
+reports the `piper.synthesis` stage. A failure carries a stable
+`failure_class`, never the sentence text, and stops voice mode:
+
+| `failure_class` | Meaning |
+| --- | --- |
+| `voice_load_failed` | Piper could not load the voice (the reason is shown; no user text exists yet) |
+| `worker_exited_before_ready` | Piper's Python exited during startup (Piper missing, or Python older than 3.11) |
+| `worker_start_timed_out` | The voice did not load within 10 s |
+| `worker_stopped` | The worker exited while running |
+| `sentence_timed_out` | One sentence took longer than 5 s |
+| `synthesis_failed` | Piper raised an error on a sentence (only the error class is reported) |
+| `worker_protocol` | The worker sent something unexpected |
+
 ## Voice capture outcomes
 
 Each voice recording reports how it ended through the

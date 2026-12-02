@@ -22,7 +22,8 @@ pub mod worker;
 
 pub use crate::interface::HELP;
 pub use worker::{
-    SpeechEvent, SpeechHandle, SpeechOutcome, SpeechOwner, SpeechService, UtteranceId,
+    SpeechEvent, SpeechHandle, SpeechOutcome, SpeechOwner, SpeechService, SpeechStartError,
+    UtteranceId,
 };
 
 static LOGGING: Once = Once::new();

@@ -31,6 +31,16 @@ discarded when the process ends.
 
 ## Teach Sam About the Latest Milestone
 
+Milestone 9 keeps Piper running. Starting Piper and loading the voice took
+1.1–2.3 s per sentence on the laptop (about 3–4 s on the Pi), while a loaded
+voice speaks a sentence in about 0.03 s. Now one Piper worker loads the voice
+when voice mode starts, and "Voice mode is ready" appears only after it has.
+Each sentence is sent to that worker; audio never touches disk. Escape and a
+new press still stop speech immediately. Piper is treated as part of the
+program: if it fails to load, crashes, or hangs on a sentence, Independence
+stops with an error. See [the milestone](docs/milestones/MILESTONE_9_PERSISTENT_PIPER.md)
+and [why Piper stays running](LEARNING.md#why-piper-stays-running-milestone-9).
+
 Since Milestone 8 (not a milestone of its own): the Piper voice, the Whisper
 model, and the language Whisper listens for can be chosen at launch
 (`--tts-model`, `--whisper-model`, `--whisper-language`, or matching
