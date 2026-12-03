@@ -459,6 +459,18 @@ class RaspberryPiHailoRunScriptTests(unittest.TestCase):
             (voice / "g2pW" / "g2pw.onnx").touch()
         return voice / "zh_CN-chaowen-medium.onnx"
 
+    def test_check_confirms_pipers_python_can_run_the_worker(self) -> None:
+        result = self._run("--check")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("✓ Piper's Python", result.stdout)
+
+        self._executable(self.root / "python", "#!/usr/bin/env bash\nexit 1\n")
+        result = self._run("--check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("✗ Piper's Python", result.stdout)
+        self.assertIn("pip install 'piper-tts==1.8.0'", result.stdout)
+        self.assertFalse((self.record / "bridge-args.json").exists())
+
     def test_check_ignores_g2pw_for_espeak_voices(self) -> None:
         result = self._run("--check")
         self.assertEqual(result.returncode, 0, result.stderr)

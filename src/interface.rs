@@ -77,8 +77,8 @@ pub fn answer_sentence(text: &str, first: bool) {
     clear_status();
 }
 
-/// Displays one accepted final microphone transcript. Partial transcripts are
-/// deliberately not rendered or retained by this interface.
+/// Displays one accepted microphone transcript (Whisper runs once, after
+/// release).
 ///
 /// The current status is intentionally kept: in voice mode "Thinking..." is
 /// shown on release, before the transcript, and must not be repeated after it.
@@ -95,6 +95,25 @@ pub fn status(message: &str) {
         write_terminal(|writer| write_text(writer, message));
         *last = Some(message.to_owned());
     });
+}
+
+/// Whether output may use colour: a real terminal, and `NO_COLOR` unset.
+pub fn styled_output() -> bool {
+    !cfg!(test)
+        && io::IsTerminal::is_terminal(&io::stdout())
+        && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// Displays a request's timing waterfall (already coloured by the caller when
+/// allowed). It is diagnostics, not something Independence says: never spoken.
+pub fn timings(lines: &[String]) {
+    write_terminal(|writer| {
+        for line in lines {
+            write!(writer, "{line}\r\n")?;
+        }
+        Ok(())
+    });
+    clear_status();
 }
 
 /// Displays an informational user-facing message that should not be deduped.
@@ -146,9 +165,7 @@ fn operational_warning_message(event: &str) -> &'static str {
             "The selected model cannot interpret photos. Choose a vision-capable model to use the camera."
         }
         "audio_to_audio_photo_ignored" => "Camera capture is not available in direct voice mode.",
-        "dictation" | "partial_transcription_failed" => {
-            "Voice recognition could not be completed. Please try again."
-        }
+        "dictation" => "Voice recognition could not be completed. Please try again.",
         "audio_to_audio_capture_failed" | "audio_to_audio_recording_failed" => {
             "Voice capture could not be completed. Please try again."
         }

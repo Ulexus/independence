@@ -7,10 +7,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,10 +19,7 @@ use tracing::info;
 use crate::{
     controller::Controller,
     dictation::{self, DictationAction, DictationSession},
-    dictation::{
-        audio::CpalRecorder,
-        transcribe::{Transcriber, TranscriptionError, WhisperTranscriber},
-    },
+    dictation::{audio::CpalRecorder, transcribe::WhisperTranscriber},
     interface,
     launch::{ModelBackend, VoiceLaunchOptions, VoicePipeline},
     listen::{
@@ -35,8 +29,8 @@ use crate::{
     },
     profile::{self, CameraBackendSelection, ResolvedVoiceInput, ResolvedVoiceProfile},
     protocol::{
-        CameraPreparation, CapturedAudio, DictationEvent, DictationInput, DictationOutput, Effect,
-        Event, Input, RecordingId, TurnFinished, TurnId, TurnRequest, TurnResult, VisualRequest,
+        CameraPreparation, DictationEvent, DictationInput, DictationOutput, Effect, Event, Input,
+        RecordingId, TurnFinished, TurnId, TurnRequest, TurnResult, VisualRequest,
     },
     security::{EphemeralSession, SecurityError, SecurityManager},
     see::{
@@ -50,7 +44,6 @@ use crate::{
 
 const EVENT_CHANNEL_CAPACITY: usize = 32;
 const VOICE_AUX_CHANNEL_CAPACITY: usize = 64;
-const PARTIAL_TRANSCRIPTION_INTERVAL: Duration = Duration::from_millis(750);
 const MAX_QUEUED_PHOTO_CAPTURES: usize = 1;
 const MAX_DRAFT_PHOTO_BYTES: usize = 64 * 1024 * 1024;
 
@@ -492,20 +485,35 @@ pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), A
             (VoicePipeline::TranscribeAndSpeak, ModelBackend::Ollama | ModelBackend::HailoVlm) => {
                 // Voice answers are spoken, so the system message asks for
                 // short spoken sentences (typed mode keeps the plain prompt).
-                let client = configured_ollama_client(&resolved)?
+                let backend = resolved.backend;
+                let mut client = configured_ollama_client(&resolved)?
                     .with_instructions(crate::think::voice_instructions());
-                discover_model_capabilities(&client, resolved.backend).await;
-                if resolved.backend == ModelBackend::HailoVlm {
+                if backend == ModelBackend::Ollama {
+                    client = client.keeping_model_loaded();
+                }
+                discover_model_capabilities(&client, backend).await;
+                if backend == ModelBackend::HailoVlm {
                     prime_voice_instructions(&client).await;
+                } else {
+                    // Like Piper, the model is loaded before "Voice mode is
+                    // ready", and voice mode does not start without it.
+                    warm_up_model(&client).await?;
                 }
-                let camera = camera_service_for(resolved.camera_backend);
-                if resolved.require_camera {
-                    // Checked before the microphone, speaker, or Whisper are
-                    // opened: on the Hailo Pi, a missing camera is a setup
-                    // fault to fix now, not something to discover on `P`.
-                    require_working_camera(&camera).await?;
+                let result = async {
+                    let camera = camera_service_for(resolved.camera_backend);
+                    if resolved.require_camera {
+                        // Checked before the microphone, speaker, or Whisper are
+                        // opened: on the Hailo Pi, a missing camera is a setup
+                        // fault to fix now, not something to discover on `P`.
+                        require_working_camera(&camera).await?;
+                    }
+                    run_transcribe_and_speak(resolved, client.clone(), camera).await
                 }
-                run_transcribe_and_speak(resolved, client, camera).await
+                .await;
+                if backend == ModelBackend::Ollama {
+                    unload_model(&client).await;
+                }
+                result
             }
             (VoicePipeline::TranscribeAndSpeak, backend) => Err(AppError::UnsupportedPipeline {
                 backend: backend.label(),
@@ -554,6 +562,42 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Loads the laptop model in Ollama and reads the fixed voice system message
+/// once, so the first question does not pay for either.
+async fn warm_up_model(client: &OllamaClient) -> Result<(), AppError> {
+    let started = std::time::Instant::now();
+    let load_ms = client.warm_up().await.map_err(AppError::ModelWarmUp)?;
+    let warm_up_ms = started.elapsed().as_millis() as u64;
+    tracing::info!(
+        target: "process",
+        event = "model_warmed_up",
+        model = client.model(),
+        load_ms = ?load_ms,
+        warm_up_ms,
+        "process"
+    );
+    telemetry::run_event(
+        "ollama.warm_up",
+        "ready",
+        telemetry::fields([
+            ("load_ms", serde_json::json!(load_ms)),
+            ("warm_up_ms", serde_json::json!(warm_up_ms)),
+        ]),
+    );
+    Ok(())
+}
+
+/// Frees the model's memory in Ollama when voice mode ends. A failure only
+/// means Ollama keeps it loaded, so it is logged, not raised.
+async fn unload_model(client: &OllamaClient) {
+    let outcome = match client.unload().await {
+        Ok(()) => "unloaded",
+        Err(_) => "unload_failed",
+    };
+    tracing::info!(target: "process", event = "model_unload", outcome, "process");
+    telemetry::run_event("ollama.unload", outcome, telemetry::Fields::new());
 }
 
 /// Asks the Hailo bridge to load the (fixed, non-private) voice system
@@ -689,15 +733,6 @@ async fn run_transcribe_and_speak(
         dictation.model_is_available(),
     );
 
-    let live_partial_transcription = resolved.live_partial_transcription;
-    speak::process(
-        "voice_live_partials",
-        if live_partial_transcription {
-            "live partial transcription enabled"
-        } else {
-            "live partial transcription disabled for this profile; final transcript only"
-        },
-    );
     let mut runtime = VoiceRuntime::new(
         // A photo is sent only with the question that took it, and the
         // conversation keeps its last exchanges instead of needing /reset,
@@ -710,11 +745,8 @@ async fn run_transcribe_and_speak(
         voice_aux_sender,
         speech,
     );
-    runtime.live_partial_transcription = live_partial_transcription;
     // Voice answers arrive and are spoken sentence by sentence.
     runtime.turns.stream_answers = true;
-    let mut partial_tick = tokio::time::interval(PARTIAL_TRANSCRIPTION_INTERVAL);
-    partial_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Everything above is set up; the next press is heard.
     speak::voice_ready();
 
@@ -735,7 +767,6 @@ async fn run_transcribe_and_speak(
                 Some(event) => VoiceEvent::Speech(event),
                 None => VoiceEvent::SpeechChannelClosed,
             },
-            _ = partial_tick.tick(), if live_partial_transcription => VoiceEvent::PartialTick,
         };
 
         let keep_running = match event {
@@ -752,10 +783,6 @@ async fn run_transcribe_and_speak(
             VoiceEvent::Main(event) => runtime.handle_main_event(event).await,
             VoiceEvent::Aux(event) => runtime.handle_aux_event(event).await,
             VoiceEvent::Speech(event) => runtime.handle_speech_event(event).await,
-            VoiceEvent::PartialTick => {
-                runtime.request_partial_snapshot();
-                true
-            }
             VoiceEvent::AuxChannelClosed => true,
             VoiceEvent::SpeechChannelClosed => true,
         };
@@ -769,7 +796,10 @@ async fn run_transcribe_and_speak(
     // application-owned inference task.
     input.shutdown();
     runtime.shutdown().await;
-    Ok(())
+    match runtime.fatal_error.take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 enum VoiceEvent {
@@ -779,7 +809,6 @@ enum VoiceEvent {
     Main(Event),
     Aux(VoiceAuxEvent),
     Speech(speak::SpeechEvent),
-    PartialTick,
     AuxChannelClosed,
     SpeechChannelClosed,
 }
@@ -1224,10 +1253,11 @@ impl TurnRuntime {
 /// Coordinates button-controlled microphone, camera, and model lifecycles
 /// for `--voice`.
 ///
-/// The dictation controller still exclusively owns final recording and
-/// transcription. This coordinator owns only an unfinished draft: replaceable
-/// partial text, ordered camera requests, and the rule that all of it becomes
-/// one literal controller input after Enter is released.
+/// The dictation controller still exclusively owns recording and
+/// transcription; Whisper runs once, after Enter is released. This
+/// coordinator owns only an unfinished draft: ordered camera requests, and the
+/// rule that the transcript and photos become one literal controller input
+/// after Enter is released.
 struct VoiceRuntime {
     controller: Controller,
     turns: TurnRuntime,
@@ -1235,16 +1265,10 @@ struct VoiceRuntime {
     aux_sender: mpsc::Sender<VoiceAuxEvent>,
     speech: speak::SpeechService,
     draft: Option<VoiceDraft>,
-    /// Whether partial ticks may ask for a live snapshot. When false (the
-    /// Hailo Pi profile), the recording is never copied or transcribed until
-    /// Talk/ENTER is released.
-    live_partial_transcription: bool,
     /// At most one camera request is dispatched at a time, in `P` press
     /// order. The camera service has its own hardware gate too; this queue
     /// preserves user-visible attachment order before work reaches that gate.
     active_photo_capture: Option<(u64, u64)>,
-    live_transcription: Option<LiveTranscription>,
-    pending_snapshot: Option<(RecordingId, CapturedAudio)>,
     cancelled_recordings: HashMap<RecordingId, Interaction>,
     /// Accepted text answers whose matching Piper request still has to report
     /// playback. This is deliberately keyed by worker utterance ID, rather
@@ -1252,7 +1276,9 @@ struct VoiceRuntime {
     /// text acceptance while old audio is being cancelled.
     pending_answer_speech: HashMap<speak::UtteranceId, Interaction>,
     next_draft_id: u64,
-    next_partial_sequence: u64,
+    /// Set when something that must work has failed (Piper). The voice loop
+    /// stops and voice mode returns this error instead of carrying on mute.
+    fatal_error: Option<AppError>,
 }
 
 struct VoiceDraft {
@@ -1261,15 +1287,12 @@ struct VoiceDraft {
     recording_started: bool,
     held: bool,
     released: bool,
-    snapshot_requested: bool,
     /// Whisper has started on the final recording (no transcript yet).
     transcribing: bool,
     cancellation: CancellationToken,
     photos: BTreeMap<u64, DraftPhoto>,
     next_photo_request: u64,
     attached_photo_bytes: usize,
-    last_partial: Option<String>,
-    last_partial_error: Option<String>,
     final_transcript: Option<String>,
     submitted: bool,
     interaction: Interaction,
@@ -1279,20 +1302,20 @@ impl VoiceDraft {
     fn new(id: u64) -> Self {
         let interaction = telemetry::start_interaction("voice", Some(id));
         interaction.mark("voice.enter_pressed");
+        // Every voice request ends with its timing waterfall, drawn from the
+        // same timeline telemetry records.
+        interaction.on_complete(crate::waterfall::print);
         Self {
             id,
             recording_id: None,
             recording_started: false,
             held: true,
             released: false,
-            snapshot_requested: false,
             transcribing: false,
             cancellation: CancellationToken::new(),
             photos: BTreeMap::new(),
             next_photo_request: 1,
             attached_photo_bytes: 0,
-            last_partial: None,
-            last_partial_error: None,
             final_transcript: None,
             submitted: false,
             interaction,
@@ -1336,20 +1359,8 @@ enum DraftPhoto {
     Failed,
 }
 
-struct LiveTranscription {
-    recording_id: RecordingId,
-    sequence: u64,
-    cancelled: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
-}
-
 #[derive(Debug)]
 enum VoiceAuxEvent {
-    PartialTranscript {
-        recording_id: RecordingId,
-        sequence: u64,
-        result: Result<String, String>,
-    },
     PhotoCaptureFinished {
         draft_id: u64,
         request_id: u64,
@@ -1376,14 +1387,11 @@ impl VoiceRuntime {
             aux_sender,
             speech,
             draft: None,
-            live_partial_transcription: true,
             active_photo_capture: None,
-            live_transcription: None,
-            pending_snapshot: None,
             cancelled_recordings: HashMap::new(),
             pending_answer_speech: HashMap::new(),
             next_draft_id: 1,
-            next_partial_sequence: 1,
+            fatal_error: None,
         }
     }
 
@@ -1495,32 +1503,7 @@ impl VoiceRuntime {
     }
 
     async fn handle_dictation_event(&mut self, event: DictationEvent) -> bool {
-        if let DictationEvent::RecordingSnapshot {
-            recording_id,
-            audio,
-        } = event
-        {
-            self.handle_recording_snapshot(recording_id, audio);
-            // Snapshots are intentionally not part of DictationSession's
-            // final lifecycle, so do not give them controller authority.
-            return true;
-        }
-        if let DictationEvent::RecordingSnapshotUnavailable { recording_id } = event {
-            if let Some(draft) = self.draft.as_mut()
-                && draft.recording_id == Some(recording_id)
-            {
-                draft.snapshot_requested = false;
-            }
-            return true;
-        }
-
         let terminal_recording = match &event {
-            DictationEvent::RecordingSnapshot { .. } => {
-                unreachable!("recording snapshots return before dictation handling")
-            }
-            DictationEvent::RecordingSnapshotUnavailable { .. } => {
-                unreachable!("unavailable snapshots return before dictation handling")
-            }
             DictationEvent::Input(DictationInput::HoldStart) => {
                 // Capture starts immediately on press. There is no spoken cue
                 // to wait for, so the first word after pressing is recorded.
@@ -1746,6 +1729,17 @@ impl VoiceRuntime {
     /// Handles a worker fact. The speech worker never manipulates microphone
     /// or draft state; it only reports how an accepted answer's audio ended.
     async fn handle_speech_event(&mut self, event: speak::SpeechEvent) -> bool {
+        let keep_running = self.record_speech_outcome(event);
+        if let speak::SpeechOutcome::SynthesisFailed(reason) = event.outcome {
+            // Piper is part of the application: if it cannot speak, stop with
+            // an error instead of answering some questions in silence.
+            self.fatal_error = Some(AppError::SpeechFailed(reason));
+            return false;
+        }
+        keep_running
+    }
+
+    fn record_speech_outcome(&mut self, event: speak::SpeechEvent) -> bool {
         if let Some(interaction) = self.pending_answer_speech.remove(&event.utterance_id) {
             // The controller has already accepted and displayed the answer.
             // This terminal worker fact only finishes its independently
@@ -1755,14 +1749,14 @@ impl VoiceRuntime {
                     interaction.mark("speech.final_answer.playback_completed");
                     interaction.complete("accepted_text_spoken", telemetry::Fields::new());
                 }
-                speak::SpeechOutcome::SynthesisFailed | speak::SpeechOutcome::PlaybackFailed => {
+                speak::SpeechOutcome::SynthesisFailed(_) | speak::SpeechOutcome::PlaybackFailed => {
                     interaction.event(
                         "speech.final_answer",
                         "failed",
                         telemetry::fields([(
                             "delivery_stage",
                             serde_json::json!(match event.outcome {
-                                speak::SpeechOutcome::SynthesisFailed => "synthesis",
+                                speak::SpeechOutcome::SynthesisFailed(_) => "synthesis",
                                 speak::SpeechOutcome::PlaybackFailed => "playback",
                                 speak::SpeechOutcome::Played | speak::SpeechOutcome::Cancelled => {
                                     unreachable!("the surrounding match excluded this outcome")
@@ -1823,7 +1817,6 @@ impl VoiceRuntime {
             if draft.held && !draft.released {
                 draft.held = false;
                 draft.released = true;
-                draft.snapshot_requested = false;
                 true
             } else {
                 false
@@ -1836,7 +1829,6 @@ impl VoiceRuntime {
             if let Some(draft) = self.draft.as_ref() {
                 draft.interaction.mark("voice.enter_released");
             }
-            self.cancel_live_transcription();
             info!(target: "process", event = "voice_recording_released", "recording released; waiting for microphone cleanup");
         }
     }
@@ -1973,119 +1965,8 @@ impl VoiceRuntime {
         });
     }
 
-    fn request_partial_snapshot(&mut self) {
-        if !self.live_partial_transcription {
-            return;
-        }
-        let recording_id = self.draft.as_mut().and_then(|draft| {
-            if draft.held
-                && !draft.released
-                && draft.recording_started
-                && !draft.snapshot_requested
-                && self.live_transcription.is_none()
-                && self.pending_snapshot.is_none()
-            {
-                draft.snapshot_requested = true;
-                draft.recording_id
-            } else {
-                None
-            }
-        });
-        if let Some(recording_id) = recording_id {
-            self.dictation.request_snapshot(recording_id);
-        }
-    }
-
-    fn handle_recording_snapshot(&mut self, recording_id: RecordingId, audio: CapturedAudio) {
-        let current = self.draft.as_mut().is_some_and(|draft| {
-            if draft.recording_id == Some(recording_id) {
-                draft.snapshot_requested = false;
-                draft.held && !draft.released && !draft.cancellation.is_cancelled()
-            } else {
-                false
-            }
-        });
-        if !current {
-            return;
-        }
-
-        if self.live_transcription.is_some() {
-            // Keep only the newest full snapshot. Each result replaces prior
-            // partial text, so retaining every intermediate clip would waste
-            // CPU without adding information.
-            self.pending_snapshot = Some((recording_id, audio));
-            return;
-        }
-        self.start_partial_transcription(recording_id, audio);
-    }
-
-    fn start_partial_transcription(&mut self, recording_id: RecordingId, audio: CapturedAudio) {
-        let sequence = self.next_partial_sequence;
-        self.next_partial_sequence = self
-            .next_partial_sequence
-            .checked_add(1)
-            .expect("partial transcription identifiers exhausted");
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let worker_cancelled = cancelled.clone();
-        let transcriber: Arc<dyn Transcriber> = self.dictation.transcriber();
-        let event_sender = self.aux_sender.clone();
-        let interaction = self.draft.as_ref().and_then(|draft| {
-            (draft.recording_id == Some(recording_id)).then(|| draft.interaction.clone())
-        });
-        let queued_at = std::time::Instant::now();
-        let in_flight = interaction
-            .as_ref()
-            .map(|interaction| interaction.in_flight_guard("whisper"));
-        let handle = tokio::spawn(async move {
-            let _in_flight = in_flight;
-            let recognition_cancelled = worker_cancelled.clone();
-            let worker_interaction = interaction.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                if let Some(interaction) = &worker_interaction {
-                    interaction.queue_wait("whisper", queued_at.elapsed(), 0, 1);
-                }
-                transcriber.transcribe(
-                    audio,
-                    recognition_cancelled,
-                    crate::dictation::transcribe::TranscriptionKind::Partial,
-                    worker_interaction.as_ref(),
-                )
-            })
-            .await;
-            if worker_cancelled.load(Ordering::Acquire) {
-                return;
-            }
-            let result = match result {
-                Ok(Ok(text)) => Ok(text),
-                Ok(Err(TranscriptionError::Cancelled)) => return,
-                Ok(Err(TranscriptionError::Failed(message))) => Err(message),
-                Err(error) => Err(format!(
-                    "local partial transcription worker ended unexpectedly: {error}"
-                )),
-            };
-            let _ = event_sender
-                .send(VoiceAuxEvent::PartialTranscript {
-                    recording_id,
-                    sequence,
-                    result,
-                })
-                .await;
-        });
-        self.live_transcription = Some(LiveTranscription {
-            recording_id,
-            sequence,
-            cancelled,
-            handle,
-        });
-    }
-
     async fn handle_aux_event(&mut self, event: VoiceAuxEvent) -> bool {
         match event {
-            VoiceAuxEvent::PartialTranscript {
-                recording_id,
-                sequence,
-                result,
-            } => self.handle_partial_transcript(recording_id, sequence, result),
             VoiceAuxEvent::PhotoCaptureFinished {
                 draft_id,
                 request_id,
@@ -2097,59 +1978,6 @@ impl VoiceRuntime {
                 self.try_submit().await
             }
         }
-    }
-
-    fn handle_partial_transcript(
-        &mut self,
-        recording_id: RecordingId,
-        sequence: u64,
-        result: Result<String, String>,
-    ) -> bool {
-        let Some(live) = self.live_transcription.take() else {
-            return true;
-        };
-        if live.recording_id != recording_id || live.sequence != sequence {
-            self.live_transcription = Some(live);
-            return true;
-        }
-        drop(live.handle);
-
-        let mut partial = None;
-        let mut failure = None;
-        if let Some(draft) = self.draft.as_mut()
-            && draft.recording_id == Some(recording_id)
-            && draft.held
-            && !draft.released
-            && !draft.cancellation.is_cancelled()
-        {
-            match result {
-                Ok(text) if draft.last_partial.as_deref() != Some(text.as_str()) => {
-                    draft.last_partial = Some(text.clone());
-                    draft.last_partial_error = None;
-                    partial = Some(text);
-                }
-                Ok(_) => {}
-                Err(error) if draft.last_partial_error.as_deref() != Some(error.as_str()) => {
-                    draft.last_partial_error = Some(error.clone());
-                    failure = Some(error);
-                }
-                Err(_) => {}
-            }
-        }
-        if let Some(text) = partial {
-            speak::user_transcript("partial", &text);
-        }
-        if failure.is_some() {
-            // Live partials are opportunistic display. A failure here (often
-            // just an early, quiet clip) says nothing about the final
-            // transcript, so it is never shown as a terminal warning.
-            speak::background_warning("partial_transcription_failed");
-        }
-
-        if let Some((pending_id, audio)) = self.pending_snapshot.take() {
-            self.start_partial_transcription(pending_id, audio);
-        }
-        true
     }
 
     fn handle_photo_capture_finished(
@@ -2259,7 +2087,7 @@ impl VoiceRuntime {
             return true;
         };
 
-        speak::user_transcript("final", &transcript);
+        speak::user_transcript(&transcript);
         speak::voice_submission(&transcript, photos.len());
         let input = if photos.is_empty() {
             Input::Ask(transcript)
@@ -2287,16 +2115,7 @@ impl VoiceRuntime {
             .is_some_and(|draft| draft.recording_id == Some(recording_id))
     }
 
-    fn cancel_live_transcription(&mut self) {
-        self.pending_snapshot = None;
-        if let Some(live) = self.live_transcription.take() {
-            live.cancelled.store(true, Ordering::Release);
-            live.handle.abort();
-        }
-    }
-
     fn cancel_draft(&mut self) {
-        self.cancel_live_transcription();
         self.active_photo_capture = None;
         if let Some(draft) = self.draft.take() {
             draft.cancellation.cancel();
@@ -2389,12 +2208,14 @@ async fn stream_answer_sentences(
                     first = false;
                     interaction.mark_first("answer.first_sentence_ready");
                 }
+                interaction.mark_each("answer.sentence_ready");
                 let _ = event_sender
                     .send(Event::TurnPartial { id, text: sentence })
                     .await;
             }
         }
         if let Some(rest) = splitter.finish() {
+            interaction.mark_each("answer.sentence_ready");
             let _ = event_sender
                 .send(Event::TurnPartial { id, text: rest })
                 .await;
@@ -2667,8 +2488,18 @@ pub enum AppError {
     #[error("could not resolve the hardware profile: {0}")]
     Profile(#[source] profile::ProfileError),
 
-    #[error("could not start the local speech worker: {0}")]
-    Speech(#[source] io::Error),
+    #[error(
+        "could not load the local model in Ollama: {0}. Check that Ollama is running and the model is pulled (`ollama list`)"
+    )]
+    ModelWarmUp(#[source] ThinkError),
+
+    #[error("could not start local speech (Piper): {0}")]
+    Speech(#[source] speak::SpeechStartError),
+
+    #[error(
+        "local speech (Piper) failed while speaking ({0}); Independence stopped. See the log for details"
+    )]
+    SpeechFailed(&'static str),
 
     #[error("the selected Piper voice cannot run offline: {0}")]
     VoiceNotOffline(#[source] speak::tts::SynthesisError),
@@ -2924,15 +2755,6 @@ mod tests {
                 .event_sender
                 .try_send(DictationEvent::RecordingCancelled {
                     recording_id: self.recording_id,
-                });
-        }
-
-        fn snapshot(&self) {
-            let _ = self
-                .event_sender
-                .try_send(DictationEvent::RecordingSnapshot {
-                    recording_id: self.recording_id,
-                    audio: CapturedAudio::new(vec![0.1; 160]),
                 });
         }
 
@@ -3765,114 +3587,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hold_release_runs_live_partial_transcription_without_duplicate_draft_text() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/chat"))
-            .and(body_json(json!({
-                "model": "test-model",
-                "stream": false,
-                "messages": [
-                    {"role": "system", "content": TEACHER_INSTRUCTIONS},
-                    {"role": "user", "content": "final spoken question"}
-                ]
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "final answer"},
-                "done": true,
-                "done_reason": "stop"
-            })))
-            .mount(&server)
-            .await;
-
-        let mut harness = voice_harness(
-            &server,
-            [
-                "partial tree words".to_owned(),
-                "partial tree words".to_owned(),
-                "final spoken question".to_owned(),
-            ],
-            unused_camera_service(),
-        );
-        let recording_id = harness.start_hold().await;
-
-        // Repeated press does not allocate another recording while held.
-        assert!(
-            harness
-                .runtime
-                .handle_dictation_event(DictationEvent::Input(DictationInput::HoldStart))
-                .await
-        );
-        assert_eq!(harness.recorder.starts.load(Ordering::SeqCst), 1);
-        assert!(
-            harness
-                .runtime
-                .draft
-                .as_ref()
-                .and_then(|draft| draft.final_transcript.as_ref())
-                .is_none()
-        );
-        assert!(harness.runtime.controller.accepted_history().is_empty());
-
-        for _ in 0..2 {
-            harness.runtime.request_partial_snapshot();
-            let snapshot = harness.next_dictation_event().await;
-            assert!(matches!(
-                &snapshot,
-                DictationEvent::RecordingSnapshot { recording_id: id, .. } if *id == recording_id
-            ));
-            assert!(harness.runtime.handle_dictation_event(snapshot).await);
-            let partial = harness.next_aux_event().await;
-            assert!(matches!(
-                &partial,
-                super::VoiceAuxEvent::PartialTranscript {
-                    recording_id: id,
-                    result: Ok(_),
-                    ..
-                } if *id == recording_id
-            ));
-            assert!(harness.runtime.handle_aux_event(partial).await);
-        }
-
-        // Each partial is a full replacement, never an append of the same
-        // words from the previous snapshot.
-        assert_eq!(
-            harness
-                .runtime
-                .draft
-                .as_ref()
-                .and_then(|draft| draft.last_partial.as_deref()),
-            Some("partial tree words")
-        );
-
-        assert_eq!(
-            harness.release_hold(recording_id).await,
-            "final spoken question"
-        );
-        harness.accept_next_answer().await;
-        assert_eq!(harness.recorder.finishes.load(Ordering::SeqCst), 1);
-        assert_eq!(harness.transcriber.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(harness.runtime.controller.accepted_history().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn disabled_live_partials_never_copy_or_transcribe_while_held() {
+    async fn whisper_runs_exactly_once_after_enter_is_released() {
         let server = MockServer::start().await;
         let mut harness = voice_harness(
             &server,
             ["only the final transcript".to_owned()],
             unused_camera_service(),
         );
-        harness.runtime.live_partial_transcription = false;
         let recording_id = harness.start_hold().await;
 
-        for _ in 0..3 {
-            harness.runtime.request_partial_snapshot();
-        }
-        tokio::task::yield_now().await;
+        // Holding ENTER only records: nothing is copied or transcribed early.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
             harness.dictation_events.try_recv().is_err(),
-            "no snapshot may be requested from the recorder"
+            "the recorder is not asked for anything while ENTER is held"
         );
         assert_eq!(harness.transcriber.calls.load(Ordering::SeqCst), 0);
 
@@ -4695,7 +4423,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn escape_discards_photo_and_partial_draft_results_before_submission() {
+    async fn escape_discards_photo_results_before_submission() {
         let server = MockServer::start().await;
         let (camera, photo) = fake_camera();
         let captures = Arc::new(AtomicUsize::new(0));
@@ -4710,7 +4438,7 @@ mod tests {
             ["final text that must not submit".to_owned()],
             camera_service,
         );
-        let recording_id = harness.start_hold().await;
+        harness.start_hold().await;
         assert!(
             harness
                 .runtime
@@ -4719,11 +4447,6 @@ mod tests {
         );
         let draft_id = harness.runtime.draft.as_ref().expect("active draft").id;
 
-        // Begin an actual live-recognition worker, then cancel before its
-        // completion is allowed to update or submit the draft.
-        harness.runtime.request_partial_snapshot();
-        let snapshot = harness.next_dictation_event().await;
-        assert!(harness.runtime.handle_dictation_event(snapshot).await);
         assert!(
             harness
                 .runtime
@@ -4731,17 +4454,7 @@ mod tests {
                 .await
         );
 
-        // Controlled late auxiliary completions cannot resurrect the draft.
-        assert!(
-            harness
-                .runtime
-                .handle_aux_event(super::VoiceAuxEvent::PartialTranscript {
-                    recording_id,
-                    sequence: 1,
-                    result: Ok("late partial".into()),
-                })
-                .await
-        );
+        // A late photo completion cannot resurrect the draft.
         assert!(
             harness
                 .runtime
@@ -4891,6 +4604,115 @@ mod tests {
         );
         assert!(harness.runtime.pending_answer_speech.is_empty());
         assert_eq!(harness.runtime.controller.accepted_history().len(), 1);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn each_voice_request_ends_with_its_timing_waterfall() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "A spoken answer."},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .mount(&server)
+            .await;
+
+        let mut harness = voice_harness(
+            &server,
+            ["a question to time".to_owned()],
+            unused_camera_service(),
+        );
+        crate::interface::test_terminal::start();
+        harness.submit_next_transcript().await;
+        let event = harness.main_events.recv().await.expect("mock completion");
+        assert!(harness.runtime.handle_main_event(event).await);
+        assert!(
+            !crate::interface::test_terminal::lines()
+                .iter()
+                .any(|line| line.starts_with("⏱")),
+            "nothing is drawn until the answer has been spoken"
+        );
+        let utterance_id = *harness
+            .runtime
+            .pending_answer_speech
+            .keys()
+            .next()
+            .expect("accepted voice answer queues one speech request");
+        assert!(
+            harness
+                .runtime
+                .handle_speech_event(SpeechEvent {
+                    utterance_id,
+                    owner: SpeechOwner::Turn(TurnId::new(1)),
+                    outcome: SpeechOutcome::Played,
+                })
+                .await
+        );
+
+        let lines = crate::interface::test_terminal::lines();
+        let chart = lines
+            .iter()
+            .position(|line| line.starts_with("⏱ held"))
+            .expect("the waterfall is printed");
+        assert!(lines[chart + 2].starts_with("  whisper"));
+        assert!(lines[chart + 3].starts_with("  model"));
+        assert!(lines[chart + 4].starts_with("  piper"));
+        assert!(lines[chart + 5].starts_with("  speaker"));
+        assert!(lines[chart + 6].contains("▲ done"));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("a question to time") && line.starts_with("  ")),
+            "the chart contains timings only"
+        );
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn piper_failing_to_speak_stops_voice_mode_with_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "A spoken answer."},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .mount(&server)
+            .await;
+
+        let mut harness = voice_harness(
+            &server,
+            ["question whose answer Piper cannot speak".to_owned()],
+            unused_camera_service(),
+        );
+        harness.submit_next_transcript().await;
+        let event = harness.main_events.recv().await.expect("mock completion");
+        assert!(harness.runtime.handle_main_event(event).await);
+        let utterance_id = *harness
+            .runtime
+            .pending_answer_speech
+            .keys()
+            .next()
+            .expect("accepted voice answer queues one speech request");
+
+        // Unlike a missing speaker (above), a Piper failure ends the loop.
+        assert!(
+            !harness
+                .runtime
+                .handle_speech_event(SpeechEvent {
+                    utterance_id,
+                    owner: SpeechOwner::Turn(TurnId::new(1)),
+                    outcome: SpeechOutcome::SynthesisFailed("worker_stopped"),
+                })
+                .await
+        );
+        let error = harness.runtime.fatal_error.take().expect("fatal error");
+        assert!(matches!(error, AppError::SpeechFailed("worker_stopped")));
+        assert!(error.to_string().contains("worker_stopped"));
         harness.runtime.shutdown().await;
     }
 

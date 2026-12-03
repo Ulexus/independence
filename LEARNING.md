@@ -151,7 +151,7 @@ controller first authorizes `Output::Answer`, then `OutputMode::Voice` in
 accepted Output::Answer(text)
   -> interface::answer(text)               human-facing terminal output
   -> SpeechHandle::say(TurnId, text)      bounded async queue
-  -> PiperCli::synthesize(text)           local subprocess, WAV stays in memory
+  -> PiperWorker::synthesize(text)        long-lived local Piper, WAV stays in memory
   -> RodioPlayback::play(WAV)              selected output device
 ```
 
@@ -159,9 +159,9 @@ accepted Output::Answer(text)
 8), so an acknowledgement or answer cannot overlap or overtake an earlier
 utterance. Its requests carry both an utterance ID and the current cancellation
 generation. Escape and a new Enter press increment that generation before they
-cancel the unfinished interaction; the worker then kills an in-progress Piper
-child or stops the current Rodio player at its next check, and stale generated
-audio is never started later.
+cancel the unfinished interaction; the worker then stops the current Rodio
+player at its next check, discards a sentence Piper is still preparing, and
+never starts stale generated audio later.
 
 Status changes are never spoken. Until Milestone 7 the worker spoke fixed
 `i'm listening` / `i'm thinking` cues through Piper, and the microphone waited
@@ -170,14 +170,35 @@ and cut off the start of what people said. Now "Listening..." and
 "Transcribing..." / "Asking the local model..." are terminal status lines and
 diagnostic events, and Piper speaks
 only accepted answers and fixed error notices. Piper itself is used through
-its documented CLI rather than reimplemented in Rust; Rodio provides
+its own Python library rather than reimplemented in Rust; Rodio provides
 output-device access and WAV decoding/playback. Our code owns queue ordering,
 cancellation identity, and privacy limits.
 
+### Why Piper stays running (Milestone 9)
+
+Starting Piper costs far more than speaking. On the laptop, starting the Piper
+program and loading the HAL voice took 1.1–2.3 s per sentence, while a loaded
+voice speaks a sentence in about 0.03–0.07 s. So
+[`src/speak/tts.rs`](src/speak/tts.rs) starts one small worker
+([`tools/piper_worker.py`](tools/piper_worker.py), compiled into the binary)
+when speech starts. Startup waits until it has loaded the voice, then each
+sentence is one JSON line in and one WAV out over its stdin/stdout. There is
+no network port and no file: the old CLI wrote each answer to a temporary WAV
+file first.
+
+The worker is part of the application, so any failure is fatal: if it does
+not load within 10 s, crashes, or takes more than 5 s on one sentence,
+Independence stops with an error instead of answering in silence. When speech
+shuts down, its input is closed and it exits (it is killed after 2 s if not);
+if Independence itself dies, the operating system closes that input and the
+worker exits the same way. It ignores Ctrl-C so the interrupt is Independence's
+to handle.
+
 This is **not echo cancellation**. Speaker audio can reach a nearby
-microphone; use a selectable headset when that matters. If Piper or an output
-device is unavailable, the text on screen remains authoritative and a visible
-warning says the audio could not play.
+microphone; use a selectable headset when that matters. If the output device
+is unavailable, the text on screen remains authoritative and a visible
+warning says the audio could not play. If Piper fails, voice mode stops with
+an error.
 
 ## Observability follows ownership, not dialogue
 

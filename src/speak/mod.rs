@@ -22,7 +22,8 @@ pub mod worker;
 
 pub use crate::interface::HELP;
 pub use worker::{
-    SpeechEvent, SpeechHandle, SpeechOutcome, SpeechOwner, SpeechService, UtteranceId,
+    SpeechEvent, SpeechHandle, SpeechOutcome, SpeechOwner, SpeechService, SpeechStartError,
+    UtteranceId,
 };
 
 static LOGGING: Once = Once::new();
@@ -138,12 +139,10 @@ pub fn independence_says_sentence(text: &str, first: bool) {
     interface::answer_sentence(text, first);
 }
 
-/// Displays only a final recognized microphone transcript. Partial text stays
-/// out of both diagnostics and the terminal interface.
-pub fn user_transcript(stage: &'static str, text: &str) {
-    if stage == "final" {
-        interface::final_transcript(text);
-    }
+/// Displays the recognized microphone transcript. It stays out of
+/// diagnostics.
+pub fn user_transcript(text: &str) {
+    interface::final_transcript(text);
 }
 
 /// Records that an accepted voice request is being sent to the model. The
@@ -171,7 +170,7 @@ pub fn warning(event: &'static str, _detail: impl std::fmt::Display) {
 }
 
 /// Records a recoverable condition in diagnostics only. Use this for
-/// best-effort background work (such as live partial transcription) whose
+/// best-effort background work (such as priming the Hailo system prompt) whose
 /// failure does not affect what the person asked and needs no action.
 pub fn background_warning(event: &'static str) {
     warn!(target: "process", event, "recoverable background condition");

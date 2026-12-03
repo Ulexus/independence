@@ -108,19 +108,6 @@ impl DictationSession {
         self.runtime.set_pending_interaction(interaction);
     }
 
-    /// Requests one best-effort snapshot of the current capture. A snapshot
-    /// is display-only partial recognition; final transcription remains owned
-    /// by the controller's normal finish path.
-    pub(crate) fn request_snapshot(&self, recording_id: RecordingId) {
-        self.runtime.request_snapshot(recording_id);
-    }
-
-    /// Voice mode starts cancellable, display-only partial recognizers with
-    /// the same local model as the final recognizer.
-    pub(crate) fn transcriber(&self) -> Arc<dyn Transcriber> {
-        self.runtime.transcriber.clone()
-    }
-
     /// Handles one fact, performs its requested capture/transcription work,
     /// and returns only user-interface or accepted-transcript actions.
     pub(crate) async fn handle(&mut self, event: DictationEvent) -> Vec<DictationAction> {
@@ -371,14 +358,6 @@ impl DictationRuntime {
         }
     }
 
-    fn request_snapshot(&self, recording_id: RecordingId) {
-        if let Some(recording) = self.active_recording.as_ref()
-            && recording.id == recording_id
-        {
-            recording.handle.snapshot();
-        }
-    }
-
     async fn start_transcription(&mut self, recording_id: RecordingId, audio: CapturedAudio) {
         if self.active_transcription.is_some() {
             // This should be unreachable under the controller's state machine.
@@ -509,8 +488,6 @@ impl DictationRuntime {
             DictationEvent::Input(_)
             | DictationEvent::RecordingStarted { .. }
             | DictationEvent::RecordingElapsed { .. }
-            | DictationEvent::RecordingSnapshot { .. }
-            | DictationEvent::RecordingSnapshotUnavailable { .. }
             | DictationEvent::RecordingLimitReached { .. } => {}
         }
     }

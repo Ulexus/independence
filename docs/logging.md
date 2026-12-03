@@ -112,6 +112,80 @@ no audio, transcript, or answer text. If a non-English language is paired with
 an English-only Whisper model, the first transcription fails with
 `failure_class=english_only_model` (normally the launch refuses this first).
 
+## Timing waterfall
+
+After every voice request that reached the model, Independence prints a
+chart of where the time went, one row per model, measured from ENTER
+release:
+
+```text
+⏱ held 3.2s · 1 photo   ░ loading  █ processing + photo  ▒ writing  ◆ sentence
+           0s     1s      2s      3s      4s      5s     6s      7s      8s      9s      10s
+  whisper  ░███████████
+  model               ░░░░░░░░░███▒▒▒▒▒▒◆▒▒▒▒▒▒▒▒▒◆▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒◆▒
+  piper                                 ██        █                 █
+  speaker                                ▓▓▓▓▓▓▓▓▓▓▓▓│▓▓▓▓▓▓▓▓······▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+                                                              ↑ waited 0.8s for the model
+                                         ▲ first words 3.9s after release               ▲ done 10.0s
+```
+
+- **whisper**: transcribing the recording (`whisper.final.recognition`); ░
+  while Whisper loads its model (`whisper.context.load`, first question only).
+- **model**: from the request until the answer finished. ░ is loading the
+  model (Ollama's reported `load_duration`; normally empty, because voice mode
+  loads it at startup), █ is processing the question until the first text
+  ("processing + photo" when a photo was sent: the photo is processed too, so
+  it takes longer), ▒ is writing, ◆ marks each sentence becoming ready.
+- **piper**: each sentence's synthesis (`piper.synthesis`).
+- **speaker**: each sentence's playback, │ between back-to-back sentences,
+  ··· where speech paused. The longest pause is explained: "waited for the
+  model" if the next sentence was not ready yet, "waited for Piper" if it was.
+- **first words** and **done** are measured from releasing ENTER: first words
+  is the whole wait until you hear the answer begin.
+- ✕ marks a cancel or failure; nothing is drawn after it.
+
+It is drawn from the interaction timeline that telemetry records (each
+sentence-ready time is the repeated milestone `answer.sentence_ready`), so
+the chart and `INDEPENDENCE_TELEMETRY_JSONL` agree. It contains only timings,
+the photo count, and how long ENTER was held. It is always on and never
+spoken. In a terminal each part has a colour (whisper cyan, loading grey,
+processing yellow, writing magenta, ◆ bright white, piper blue, speaker green,
+waiting and ✕ red, axis and labels dim); with `NO_COLOR` set or output not a
+terminal it is plain text.
+
+## Model warm-up (laptop, Ollama)
+
+Voice mode with the Ollama backend sends one warm-up request at startup: only
+the fixed voice system message, asking for one token, so Ollama loads the
+model and caches that prompt before "Voice mode is ready". A
+`model_warmed_up` line (and `ollama.warm_up` telemetry) records `load_ms`
+(Ollama's model load) and `warm_up_ms`. If it fails, voice mode does not
+start. Every request asks Ollama to keep the model loaded (`keep_alive: -1`)
+while Independence runs; when voice mode ends, `model_unload`
+(`ollama.unload`) records unloading it. If Independence is killed instead of
+quitting, Ollama keeps the model loaded until it is restarted or told
+otherwise (`ollama stop <model>`). The Hailo bridge is primed separately and
+is never sent these fields.
+
+## Piper worker
+
+Piper runs as one long-lived local process. At startup a `piper_worker_ready`
+line (and `piper.worker.start` telemetry) records `load_ms` (loading the voice
+and speaking one warm-up word) and `startup_ms` (including starting Python).
+`piper_worker_stopped` is logged when speech shuts down. Each sentence still
+reports the `piper.synthesis` stage. A failure carries a stable
+`failure_class`, never the sentence text, and stops voice mode:
+
+| `failure_class` | Meaning |
+| --- | --- |
+| `voice_load_failed` | Piper could not load the voice (the reason is shown; no user text exists yet) |
+| `worker_exited_before_ready` | Piper's Python exited during startup (Piper missing, or Python older than 3.11) |
+| `worker_start_timed_out` | The voice did not load within 10 s |
+| `worker_stopped` | The worker exited while running |
+| `sentence_timed_out` | One sentence took longer than 5 s |
+| `synthesis_failed` | Piper raised an error on a sentence (only the error class is reported) |
+| `worker_protocol` | The worker sent something unexpected |
+
 ## Voice capture outcomes
 
 Each voice recording reports how it ended through the
@@ -135,6 +209,5 @@ run.
 
 "Listening...", "Transcribing...", and "Asking the local model..." are
 terminal status lines and are never
-spoken. A failed live partial transcription (laptop only) is recorded as the
-diagnostic event `partial_transcription_failed` and is not shown in the
-terminal, because it does not affect the final transcript.
+spoken. Whisper runs once, after ENTER is released; nothing is transcribed
+while it is held.

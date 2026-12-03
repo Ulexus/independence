@@ -57,8 +57,6 @@ impl DictationController {
                 recording_id,
                 elapsed,
             } => self.recording_elapsed(recording_id, elapsed),
-            DictationEvent::RecordingSnapshot { .. } => Vec::new(),
-            DictationEvent::RecordingSnapshotUnavailable { .. } => Vec::new(),
             DictationEvent::RecordingLimitReached { recording_id } => {
                 self.recording_limit_reached(recording_id)
             }

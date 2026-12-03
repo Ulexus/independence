@@ -93,9 +93,8 @@ and terminal input is not started.
 Its real-time callback performs only sample-format conversion, mono
 downmixing, and a wait-free push into a lock-free single-producer/
 single-consumer ring buffer (`rtrb`, two seconds of audio). The capture thread
-drains that ring every 100 ms into the recording it alone owns, so copying the
-recording (for example, for a live partial) can never make the callback lose
-audio. If the capture thread ever falls more than two seconds behind, the lost
+drains that ring every 100 ms into the recording it alone owns, so nothing
+the capture thread does can make the callback lose audio. If the capture thread ever falls more than two seconds behind, the lost
 frames are counted and the recording fails as `dropped_frames` rather than
 silently missing words. A recording shorter than 300 ms is reported as too
 short (a tap or sticky button): it is not transcribed, and the person is asked
@@ -110,11 +109,9 @@ uses `whisper-rs`/whisper.cpp with cooperative cancellation. The
 In `--dictate`, accepted text ends at terminal display. In `--voice`,
 `VoiceRuntime` receives the already accepted transcript and constructs literal
 question text for the main controller. A spoken string such as `/camera` or
-`/quit` is never given terminal-command authority. On the laptop, voice mode
-runs display-only partial recognition while a button is held; the
-`raspberry-pi-hailo` profile turns this off so the Pi's CPU is not saturated
-while recording and the camera is running. In both, the final accepted
-transcript is the submitted text.
+`/quit` is never given terminal-command authority. In every profile, Whisper
+runs once, on the whole recording, after the button is released; nothing is
+transcribed while it is held.
 
 Pressing Talk/ENTER opens the microphone immediately. "Listening..." and
 "Transcribing..." / "Asking the local model..." are terminal status lines and
@@ -264,7 +261,7 @@ locked or encrypted. See [security/THREAT_MODEL.md](security/THREAT_MODEL.md).
 | Concern | Laptop/Linux default | Raspberry Pi profile | Raspberry Pi Hailo profile |
 | --- | --- | --- | --- |
 | Interaction input | Crossterm raw-key terminal controls | Explicit selected Linux evdev keyboard used as buttons; no stdin reader; Ephemeral Mode starts at launch | Same physical-button adapter |
-| Live partial transcription | On while Talk is held | On | Off; final transcript only |
+| Transcription | Once, after release | Once, after release | Once, after release |
 | Camera at startup | Optional | Optional | Required: voice startup exits with a fix-it error if `rpicam-still --list-cameras` lists none |
 | Launcher | `cargo run -- --voice` | Direct binary | `scripts/run-raspberry-pi-hailo.sh` (pre-flight, bridge start/health/stop, logs) |
 | Microphone/output | CPAL/Rodio selected device or system default | Same libraries and device selectors; usually explicit USB device IDs | Same libraries and selectors |

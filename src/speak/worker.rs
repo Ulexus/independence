@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use thiserror::Error;
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::{info, warn};
 
@@ -27,7 +28,9 @@ use super::{
     playback::{
         OutputSelection, Playback, PlaybackError, PlaybackRequest, PlaybackResult, RodioPlayback,
     },
-    tts::{PiperCli, PiperConfig, SynthesisRequest, SynthesisResult, Synthesizer},
+    tts::{
+        PiperConfig, PiperWorker, SynthesisError, SynthesisRequest, SynthesisResult, Synthesizer,
+    },
 };
 
 const PLAYBACK_QUEUE_CAPACITY: usize = 8;
@@ -58,8 +61,20 @@ impl UtteranceId {
 pub enum SpeechOutcome {
     Played,
     Cancelled,
-    SynthesisFailed,
+    /// Piper failed; the label says how (never the text). Fatal in voice mode.
+    SynthesisFailed(&'static str),
     PlaybackFailed,
+}
+
+/// Why speech could not start. Starting includes loading the Piper voice, so
+/// a missing or broken voice is reported here instead of on the first answer.
+#[derive(Debug, Error)]
+pub enum SpeechStartError {
+    #[error("{0}")]
+    Piper(#[from] SynthesisError),
+
+    #[error("could not start the speech thread: {0}")]
+    Thread(#[from] io::Error),
 }
 
 /// A completion reaches the voice runtime only for lifecycle coordination—for
@@ -235,7 +250,9 @@ pub struct SpeechService {
 }
 
 impl SpeechService {
-    pub fn from_environment(event_sender: tokio_mpsc::Sender<SpeechEvent>) -> io::Result<Self> {
+    pub fn from_environment(
+        event_sender: tokio_mpsc::Sender<SpeechEvent>,
+    ) -> Result<Self, SpeechStartError> {
         let piper = PiperConfig::from_environment();
         let selection = OutputSelection::from_environment();
         Self::start(piper, selection, event_sender)
@@ -246,7 +263,7 @@ impl SpeechService {
     pub fn with_output_id(
         output_id: Option<String>,
         event_sender: tokio_mpsc::Sender<SpeechEvent>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, SpeechStartError> {
         let piper = PiperConfig::from_environment();
         let selection = match output_id {
             Some(id) => OutputSelection::from_requested_id(Some(id)),
@@ -262,7 +279,7 @@ impl SpeechService {
         piper: PiperConfig,
         selection: OutputSelection,
         event_sender: tokio_mpsc::Sender<SpeechEvent>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, SpeechStartError> {
         Self::start(piper, selection, event_sender)
     }
 
@@ -270,7 +287,10 @@ impl SpeechService {
         piper: PiperConfig,
         selection: OutputSelection,
         event_sender: tokio_mpsc::Sender<SpeechEvent>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, SpeechStartError> {
+        // Blocks until Piper has loaded the voice (bounded by the worker's
+        // start timeout), so speech is ready before anyone can ask anything.
+        let synthesizer = PiperWorker::start(piper)?;
         let (sender, receiver) = mpsc::sync_channel(PLAYBACK_QUEUE_CAPACITY);
         let generation = Arc::new(AtomicU64::new(1));
         let handle = SpeechHandle {
@@ -287,7 +307,6 @@ impl SpeechService {
         let worker = thread::Builder::new()
             .name("independence-speech".to_owned())
             .spawn(move || {
-                let synthesizer = PiperCli::new(piper);
                 let playback = match RodioPlayback::open(&selection) {
                     Ok(playback) => {
                         telemetry::run_event(
@@ -367,9 +386,9 @@ impl SpeechService {
         }
     }
 
-    /// Cancels active local process/playback, wakes the worker, and waits for
-    /// app-owned cleanup. Piper cancellation means the child is killed by the
-    /// worker; it does not make claims about an unrelated process.
+    /// Cancels active playback, wakes the worker, and waits for app-owned
+    /// cleanup. The worker owns the Piper process, which stops when the
+    /// worker ends; it does not make claims about an unrelated process.
     pub fn shutdown(&mut self) {
         if self.worker.is_none() {
             return;
@@ -656,25 +675,26 @@ where
             );
             return None;
         }
-        Err(_error) => {
+        Err(error) => {
+            let failure_class = error.failure_class();
             if let Some(stage) = synthesis {
                 stage.finish(
                     "failed",
-                    telemetry::fields([("failure_class", serde_json::json!("subprocess_failure"))]),
+                    telemetry::fields([("failure_class", serde_json::json!(failure_class))]),
                 );
             }
             warn!(
                 target: "speech",
                 event = "synthesis_failed",
                 utterance_id = request.utterance_id.value(),
-                failure_class = "synthesis_failure",
+                failure_class,
                 owner = ?request.owner,
                 "speech"
             );
             finish(
                 event_sender,
                 request,
-                SpeechOutcome::SynthesisFailed,
+                SpeechOutcome::SynthesisFailed(failure_class),
                 queue_metrics.active_work.as_ref(),
             );
             return None;
@@ -859,7 +879,7 @@ fn speech_outcome_label(outcome: SpeechOutcome) -> &'static str {
     match outcome {
         SpeechOutcome::Played => "played",
         SpeechOutcome::Cancelled => "cancelled",
-        SpeechOutcome::SynthesisFailed => "synthesis_failed",
+        SpeechOutcome::SynthesisFailed(_) => "synthesis_failed",
         SpeechOutcome::PlaybackFailed => "playback_failed",
     }
 }

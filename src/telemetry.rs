@@ -238,6 +238,33 @@ struct InteractionInner {
     started: Instant,
     state: Mutex<InteractionState>,
     completed: AtomicBool,
+    /// Runs once with the finished timeline (voice mode draws its timing
+    /// waterfall from it), so the display and telemetry share one record.
+    on_complete: Mutex<Option<CompletionHook>>,
+}
+
+type CompletionHook = Box<dyn FnOnce(&Timeline) + Send>;
+
+/// A finished interaction's timeline, in milliseconds after it started. It is
+/// timing only: names of stages and milestones, never conversation content.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Timeline {
+    pub outcome: &'static str,
+    pub total_ms: u64,
+    pub photo_count: u64,
+    pub milestones_ms: BTreeMap<String, u64>,
+    pub repeated_ms: BTreeMap<String, Vec<u64>>,
+    pub stages: Vec<TimelineStage>,
+    /// How long Ollama said it spent loading the model for this request.
+    pub model_load_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineStage {
+    pub operation: String,
+    pub outcome: String,
+    pub start_ms: u64,
+    pub duration_ms: u64,
 }
 
 #[derive(Default)]
@@ -249,6 +276,8 @@ struct InteractionState {
     input: Option<Fields>,
     ollama: Option<Fields>,
     milestones_ms: BTreeMap<String, u64>,
+    /// Milestones that happen more than once, e.g. each streamed sentence.
+    repeated_ms: BTreeMap<String, Vec<u64>>,
     stages: Vec<StageSummary>,
     stages_truncated: bool,
     unavailable: BTreeMap<String, String>,
@@ -310,6 +339,7 @@ impl Interaction {
                     ..InteractionState::default()
                 }),
                 completed: AtomicBool::new(false),
+                on_complete: Mutex::new(None),
             }),
         };
         interaction.event("independence.interaction.started", "started", Fields::new());
@@ -377,6 +407,34 @@ impl Interaction {
         if first {
             self.mark(milestone);
         }
+    }
+
+    /// Records a milestone that can happen many times (each streamed
+    /// sentence becoming ready), keeping every occurrence in order.
+    pub fn mark_each(&self, milestone: &'static str) {
+        let elapsed = duration_ms(self.inner.started.elapsed());
+        self.with_state(|state| {
+            state
+                .repeated_ms
+                .entry(milestone.to_owned())
+                .or_default()
+                .push(elapsed);
+        });
+        self.event(
+            milestone,
+            "observed",
+            fields([("after_interaction_ms", json!(elapsed))]),
+        );
+    }
+
+    /// Runs `hook` once, with the finished timeline, when this interaction
+    /// completes. A later call replaces an earlier hook.
+    pub fn on_complete(&self, hook: impl FnOnce(&Timeline) + Send + 'static) {
+        *self
+            .inner
+            .on_complete
+            .lock()
+            .expect("telemetry completion hook lock was poisoned") = Some(Box::new(hook));
     }
 
     pub fn mark(&self, milestone: &'static str) {
@@ -517,12 +575,14 @@ impl Interaction {
         self.inner
             .root_span
             .record("independence.duration_ms", duration_ms(elapsed));
-        let state = self
-            .inner
-            .state
-            .lock()
-            .expect("telemetry interaction state lock was poisoned")
-            .summary(elapsed);
+        let (state, timeline) = {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .expect("telemetry interaction state lock was poisoned");
+            (state.summary(elapsed), state.timeline(elapsed, outcome))
+        };
         let correlation = self.correlation(&self.inner.root_span);
         self.inner.core.metrics.record_operation(
             "independence.interaction",
@@ -544,6 +604,15 @@ impl Interaction {
             state: Box::new(state),
             telemetry_jsonl_dropped_records: self.inner.core.jsonl_dropped.load(Ordering::Acquire),
         });
+        let hook = self
+            .inner
+            .on_complete
+            .lock()
+            .expect("telemetry completion hook lock was poisoned")
+            .take();
+        if let Some(hook) = hook {
+            hook(&timeline);
+        }
     }
 
     fn correlation(&self, span: &Span) -> Correlation {
@@ -699,6 +768,31 @@ impl Drop for InFlightGuard {
 }
 
 impl InteractionState {
+    fn timeline(&self, interaction_duration: Duration, outcome: &'static str) -> Timeline {
+        Timeline {
+            outcome,
+            total_ms: duration_ms(interaction_duration),
+            photo_count: self.photo_count,
+            milestones_ms: self.milestones_ms.clone(),
+            repeated_ms: self.repeated_ms.clone(),
+            stages: self
+                .stages
+                .iter()
+                .map(|stage| TimelineStage {
+                    operation: stage.operation.clone(),
+                    outcome: stage.outcome.clone(),
+                    start_ms: stage.started_after_interaction_ms,
+                    duration_ms: stage.duration_ms,
+                })
+                .collect(),
+            model_load_ms: self
+                .ollama
+                .as_ref()
+                .and_then(|fields| fields.get("ollama_reported_load_duration_ms"))
+                .and_then(Value::as_u64),
+        }
+    }
+
     fn summary(&self, interaction_duration: Duration) -> SummaryState {
         let interval = |start: &'static str, end: &'static str| {
             self.milestones_ms
@@ -775,6 +869,7 @@ impl InteractionState {
             input: self.input.clone(),
             ollama: self.ollama.clone(),
             milestones_ms: self.milestones_ms.clone(),
+            repeated_milestones_ms: self.repeated_ms.clone(),
             explicit_intervals_ms,
             stages: self.stages.clone(),
             stages_truncated: self.stages_truncated,
@@ -805,6 +900,8 @@ struct SummaryState {
     #[serde(skip_serializing_if = "Option::is_none")]
     ollama: Option<Fields>,
     milestones_ms: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    repeated_milestones_ms: BTreeMap<String, Vec<u64>>,
     /// Named user-visible intervals only when both endpoints occurred.
     explicit_intervals_ms: BTreeMap<String, u64>,
     stages: Vec<StageSummary>,

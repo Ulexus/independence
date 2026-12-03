@@ -400,8 +400,9 @@ cargo build --release
 scripts/run-raspberry-pi-hailo.sh
 ```
 
-The script checks the model file, Hailo Apps, bridge Python, Piper and the
-voice, the Whisper model and language, the microphone and speaker (against
+The script checks the model file, Hailo Apps, bridge Python, Piper, Piper's
+Python (Independence keeps one Piper running with it, so it must import Piper
+and be Python 3.11 or newer), and the voice, the Whisper model and language, the microphone and speaker (against
 Independence's own device list), the button device, the release binary, and
 the camera (`rpicam-still --list-cameras`). Every check runs, and each
 problem is listed with the fix; a missing camera is fatal because this profile

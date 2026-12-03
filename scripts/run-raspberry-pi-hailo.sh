@@ -120,8 +120,21 @@ voice_phoneme_type() {
   [[ -r "$1" ]] || return 0
   sed -n 's/.*"phoneme_type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1
 }
-# Piper's own Python, next to the piper command in the same virtual environment.
-piper_python() { printf '%s/python' "$(dirname "$INDEPENDENCE_PIPER_COMMAND")"; }
+# Piper's own Python: python3 or python next to the piper command (its virtual
+# environment), else python3. Independence picks it the same way.
+piper_python() {
+  local directory
+  directory="$(dirname "$(command -v "$INDEPENDENCE_PIPER_COMMAND" || printf '%s' "$INDEPENDENCE_PIPER_COMMAND")")"
+  if [[ -x "$directory/python3" ]]; then printf '%s' "$directory/python3"
+  elif [[ -x "$directory/python" ]]; then printf '%s' "$directory/python"
+  else printf 'python3'
+  fi
+}
+# Independence keeps one Piper running and runs it with `python -P` (Python
+# 3.11 or newer), so this Python must accept -P and be able to import Piper.
+piper_python_runs_the_worker() {
+  "$(piper_python)" -P -c 'import piper' >/dev/null 2>&1
+}
 piper_knows_pinyin() {
   "$(piper_python)" -c 'from piper.config import PhonemeType; PhonemeType.PINYIN' >/dev/null 2>&1
 }
@@ -217,6 +230,10 @@ check "Piper" "$(describe_path "$INDEPENDENCE_PIPER_COMMAND")" \
   "The text-to-speech program; it turns each answer sentence into audio." \
   "not found: $INDEPENDENCE_PIPER_COMMAND (set INDEPENDENCE_PIPER_COMMAND)" \
   test -x "$INDEPENDENCE_PIPER_COMMAND"
+check "Piper's Python" "$(describe_path "$(piper_python)")" \
+  "Independence loads the voice once at startup with this Python and keeps it running, so each sentence starts quickly." \
+  "it cannot import Piper or is older than Python 3.11. Reinstall: $(describe_path "$(piper_python)") -m pip install 'piper-tts==1.8.0'" \
+  piper_python_runs_the_worker
 spoken_language="$(voice_language "$INDEPENDENCE_TTS_CONFIG")"
 check "Voice" "$(describe_file "$INDEPENDENCE_TTS_MODEL")" \
   "The voice Piper speaks with${spoken_language:+; it pronounces text as $spoken_language}." \
@@ -235,7 +252,7 @@ if [[ "$(voice_phoneme_type "$INDEPENDENCE_TTS_CONFIG")" == pinyin ]]; then
     "This voice reads Chinese characters as pinyin using g2pW, a second model that must already be on the Pi." \
     "missing. Download g2pw.tar.gz into $(dirname "$pronunciation_model") (see docs/voice-and-language.md)" \
     test -r "$pronunciation_model"
-  if [[ -x "$(piper_python)" ]]; then
+  if command -v "$(piper_python)" >/dev/null; then
     check "Piper pinyin support" "$(describe_path "$INDEPENDENCE_PIPER_COMMAND")" \
       "Older Piper versions cannot speak pinyin voices." \
       "this Piper does not know pinyin voices. Upgrade it: $(describe_path "$(piper_python)") -m pip install --upgrade piper-tts" \

@@ -155,18 +155,6 @@ pub enum DictationEvent {
         recording_id: RecordingId,
         elapsed: Duration,
     },
-    /// A bounded snapshot of an ongoing recording, prepared for local
-    /// transcription. It never changes the final capture/transcription
-    /// lifecycle; voice mode uses it only for display-only partial text.
-    RecordingSnapshot {
-        recording_id: RecordingId,
-        audio: CapturedAudio,
-    },
-    /// A requested live snapshot had no usable audio yet. This is normal for
-    /// an early quiet hold; it lets voice mode request a later snapshot.
-    RecordingSnapshotUnavailable {
-        recording_id: RecordingId,
-    },
     RecordingLimitReached {
         recording_id: RecordingId,
     },

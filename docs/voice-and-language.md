@@ -137,9 +137,9 @@ test -f "$voice/g2pW/g2pw.onnx" && echo "g2pW ready"
 
 Caveats, not yet measured:
 
-- Independence starts Piper once per sentence, so a pinyin voice also loads
-  g2pW once per sentence. Expect it to be noticeably slower than `huayan`,
-  especially on the Pi.
+- Independence keeps one Piper running and warms a pinyin voice up with a
+  Chinese word, so g2pW loads once at startup. How much slower pinyin voices
+  are per sentence than `huayan` has not been measured, especially on the Pi.
 - Pinyin voices need a Piper new enough to know them (the laptop's 1.8.0
   does). Check the Pi's Piper with:
   `~/.local/share/independence/piper-venv/bin/python -c "from piper.config import PhonemeType; print(PhonemeType.PINYIN)"`

@@ -86,9 +86,6 @@ pub(crate) struct ResolvedVoiceProfile {
     pub camera_backend: CameraBackendSelection,
     pub pipeline: VoicePipeline,
     pub backend: ModelBackend,
-    /// Whether Whisper re-transcribes the recording while Talk/ENTER is still
-    /// held, for live display. The final transcript is always produced.
-    pub live_partial_transcription: bool,
     /// Whether voice startup fails when no camera can be listed. The Hailo Pi
     /// is a camera device; the laptop and text-only Pi profile are not.
     pub require_camera: bool,
@@ -142,7 +139,6 @@ struct ProfileDefaults {
     model: &'static str,
     backend: ModelBackend,
     camera_backend: CameraBackendSelection,
-    live_partial_transcription: bool,
     require_camera: bool,
 }
 
@@ -153,7 +149,6 @@ fn defaults_for(profile: Option<HardwareProfile>) -> ProfileDefaults {
             model: PI_TEXT_MODEL,
             backend: ModelBackend::Ollama,
             camera_backend: CameraBackendSelection::RpiCamStill,
-            live_partial_transcription: true,
             require_camera: false,
         },
         Some(HardwareProfile::RaspberryPiHailo) => ProfileDefaults {
@@ -164,7 +159,6 @@ fn defaults_for(profile: Option<HardwareProfile>) -> ProfileDefaults {
             // Re-running Whisper on the growing recording while ENTER is held
             // saturates the Pi's CPU alongside the camera, and was linked to
             // lost recordings. Only the final transcript is produced here.
-            live_partial_transcription: false,
             require_camera: true,
         },
         None => ProfileDefaults {
@@ -172,7 +166,6 @@ fn defaults_for(profile: Option<HardwareProfile>) -> ProfileDefaults {
             model: LAPTOP_MODEL,
             backend: ModelBackend::Ollama,
             camera_backend: CameraBackendSelection::V4l,
-            live_partial_transcription: true,
             require_camera: false,
         },
     }
@@ -314,7 +307,6 @@ fn resolve_with_environment(
         camera_backend,
         pipeline,
         backend,
-        live_partial_transcription: defaults.live_partial_transcription,
         require_camera: defaults.require_camera,
     })
 }
@@ -390,23 +382,18 @@ mod tests {
             )
         );
         assert!(
-            !resolved.live_partial_transcription,
-            "the Hailo Pi profile produces only the final transcript"
-        );
-        assert!(
             resolved.require_camera,
             "the Hailo Pi profile needs its camera"
         );
     }
 
     #[test]
-    fn laptop_voice_keeps_live_partial_transcription() {
+    fn laptop_voice_does_not_require_a_camera() {
         let resolved = resolve_with_environment(
             &VoiceLaunchOptions::default(),
             EnvironmentOverrides::default(),
         )
         .unwrap();
-        assert!(resolved.live_partial_transcription);
         assert!(
             !resolved.require_camera,
             "a laptop may run voice without a camera"
