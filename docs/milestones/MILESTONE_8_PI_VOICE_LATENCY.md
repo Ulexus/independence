@@ -277,7 +277,7 @@ the §9 Pi measurement run.** Nothing is committed.
   thread while the current one plays.
 - P5: `audio_ctx_for` sizes whisper.cpp's encoder window (clip + 128 frames,
   multiple of 64, floor 256, max 1500); no model change.
-- P6: system-only "prime" request (`done_reason: load`) builds a context
+- P6 (removed in Milestone 10: the restore was slower than re-reading): system-only "prime" request (`done_reason: load`) builds a context
   snapshot of the exact system prompt (one-token generation, as Hailo Apps
   does), restored with `load_context()` per request; different system text
   rebuilds it; any failure falls back to reading it in full;

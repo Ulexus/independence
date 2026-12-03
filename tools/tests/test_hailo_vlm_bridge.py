@@ -45,7 +45,6 @@ class FakeBackend:
         self.pieces = pieces if pieces is not None else ["a local", " answer"]
         self.delay = delay
         self.delivered = 0
-        self.primed: list[str] = []
 
     def generate(self, prompt, images, on_token=None) -> GenerationResult:  # type: ignore[no-untyped-def]
         self.calls.append((prompt, images))
@@ -61,10 +60,6 @@ class FakeBackend:
                 stats.outcome = "aborted"
                 break
         return GenerationResult("".join(parts), stats)
-
-    def prime_system_prompt(self, text: str) -> bool:
-        self.primed.append(text)
-        return True
 
     def close(self) -> None:
         return
@@ -306,7 +301,7 @@ class HailoVlmBridgeTests(unittest.TestCase):
 
     def test_hailo_backend_prepares_and_passes_each_frame_in_order(self) -> None:
         fake_vlm = FakeVlm(["ordered", " frames", "<|im_end|>"])
-        backend = hailo_backend(fake_vlm, cache=False)
+        backend = hailo_backend(fake_vlm)
 
         result = backend.generate([], [b"first"])
 
@@ -371,8 +366,6 @@ class FakeVlm:
         self.generate_calls: list[dict[str, object]] = []
         self.usage = 0
         self.cleared = 0
-        self.saved = 0
-        self.loaded = 0
         self.yielded = 0
         self.exits = 0
 
@@ -386,14 +379,6 @@ class FakeVlm:
     def get_context_usage_size(self) -> int:
         return self.usage
 
-    def save_context(self) -> bytes:
-        self.saved += 1
-        return f"snapshot:{self.usage}".encode()
-
-    def load_context(self, data: bytes) -> None:
-        self.loaded += 1
-        self.usage = int(data.decode().split(":")[1])
-
     def clear_context(self) -> None:
         self.cleared += 1
         self.usage = 0
@@ -402,16 +387,13 @@ class FakeVlm:
         return "<|recovery|>"
 
 
-def hailo_backend(fake_vlm: FakeVlm, cache: bool = True, cap: int = 200) -> HailoVlmBackend:
+def hailo_backend(fake_vlm: FakeVlm, cap: int = 200) -> HailoVlmBackend:
     backend = object.__new__(HailoVlmBackend)
     backend._generation_lock = threading.Lock()
     backend._vlm = fake_vlm
     backend._max_generated_tokens = cap
     backend._temperature = 0.3
     backend._seed = 42
-    backend._cache_enabled = cache
-    backend._system_text = None
-    backend._system_snapshot = None
     backend._recovery_sequence = fake_vlm.get_generation_recovery_sequence()
     backend._prepare_image = lambda image: f"frame:{image.decode('ascii')}"
     return backend
@@ -427,7 +409,7 @@ def system_prompt(text: str = "be brief") -> list[dict[str, object]]:
 class HailoBackendGenerationTests(unittest.TestCase):
     def test_metrics_count_tokens_and_time_without_text(self) -> None:
         fake_vlm = FakeVlm(["Hello", " there", "<|recovery|>", "<|im_end|>"])
-        backend = hailo_backend(fake_vlm, cache=False)
+        backend = hailo_backend(fake_vlm)
 
         result = backend.generate(system_prompt(), [])
 
@@ -443,14 +425,14 @@ class HailoBackendGenerationTests(unittest.TestCase):
         self.assertIn("prompt_tokens=14", stats.log_line())
 
     def test_token_cap_is_reported(self) -> None:
-        backend = hailo_backend(FakeVlm(["a", "b", "c", "d"]), cache=False, cap=3)
+        backend = hailo_backend(FakeVlm(["a", "b", "c", "d"]), cap=3)
         result = backend.generate(system_prompt(), [])
         self.assertTrue(result.stats.hit_token_cap)
         self.assertEqual(result.stats.output_tokens, 3)
 
     def test_stopping_mid_generation_leaves_the_generator_and_clears_context(self) -> None:
         fake_vlm = FakeVlm([f"t{index}" for index in range(50)])
-        backend = hailo_backend(fake_vlm, cache=False)
+        backend = hailo_backend(fake_vlm)
         received: list[str] = []
 
         def stop_after_three(piece: str) -> bool:
@@ -465,67 +447,21 @@ class HailoBackendGenerationTests(unittest.TestCase):
         self.assertEqual(fake_vlm.exits, 1)
         self.assertEqual(fake_vlm.usage, 0, "context is cleared after an abort")
 
-    def test_system_prompt_snapshot_is_built_once_then_restored(self) -> None:
+    def test_every_request_reads_the_whole_prompt_from_an_empty_context(self) -> None:
         fake_vlm = FakeVlm(["ok"])
         backend = hailo_backend(fake_vlm)
 
         first = backend.generate(system_prompt(), [])
         second = backend.generate(system_prompt(), [])
 
-        self.assertEqual(first.stats.system_prompt_cache, "miss")
-        self.assertEqual(second.stats.system_prompt_cache, "hit")
-        self.assertEqual(fake_vlm.saved, 1)
-        self.assertEqual(fake_vlm.loaded, 1)
-        # Priming generated one token from the system message alone; later
-        # requests send only the remaining messages.
-        self.assertEqual(fake_vlm.generate_calls[0]["max_generated_tokens"], 1)
-        self.assertEqual(len(fake_vlm.generate_calls[0]["prompt"]), 1)
-        self.assertEqual(fake_vlm.generate_calls[0]["prompt"][0]["role"], "system")
-        self.assertEqual([m["role"] for m in fake_vlm.generate_calls[2]["prompt"]], ["user"])
-        self.assertGreater(second.stats.context_tokens_before, 0)
-        self.assertEqual(second.stats.prompt_tokens, 7, "only the user message is read")
-
-    def test_a_different_system_prompt_rebuilds_the_snapshot(self) -> None:
-        fake_vlm = FakeVlm(["ok"])
-        backend = hailo_backend(fake_vlm)
-        backend.generate(system_prompt("voice"), [])
-        result = backend.generate(system_prompt("typed"), [])
-        self.assertEqual(result.stats.system_prompt_cache, "miss")
-        self.assertEqual(fake_vlm.saved, 2)
-
-    def test_prime_builds_the_snapshot_before_any_question(self) -> None:
-        fake_vlm = FakeVlm(["ok"])
-        backend = hailo_backend(fake_vlm)
-
-        self.assertTrue(backend.prime_system_prompt("be brief"))
-        self.assertEqual(fake_vlm.usage, 0, "priming leaves no context behind")
-        result = backend.generate(system_prompt("be brief"), [])
-        self.assertEqual(result.stats.system_prompt_cache, "hit")
-        self.assertEqual(fake_vlm.saved, 1)
-
-    def test_cache_off_sends_the_whole_prompt(self) -> None:
-        fake_vlm = FakeVlm(["ok"])
-        backend = hailo_backend(fake_vlm, cache=False)
-        self.assertFalse(backend.prime_system_prompt("be brief"))
-        result = backend.generate(system_prompt(), [])
-        self.assertEqual(result.stats.system_prompt_cache, "off")
-        self.assertEqual(len(fake_vlm.generate_calls[-1]["prompt"]), 2)
-        self.assertEqual(fake_vlm.saved, 0)
-
-    def test_snapshot_failure_falls_back_to_reading_the_prompt(self) -> None:
-        class NoSaveVlm(FakeVlm):
-            def save_context(self) -> bytes:
-                raise RuntimeError("save not supported")
-
-        fake_vlm = NoSaveVlm(["ok"])
-        backend = hailo_backend(fake_vlm)
-        stderr = io.StringIO()
-        with redirect_stderr(stderr):
-            result = backend.generate(system_prompt(), [])
-        self.assertEqual(result.text, "ok")
-        self.assertEqual(result.stats.system_prompt_cache, "unavailable")
-        self.assertEqual(len(fake_vlm.generate_calls[-1]["prompt"]), 2)
-        self.assertIn("cache unavailable", stderr.getvalue())
+        self.assertEqual(len(fake_vlm.generate_calls), 2, "one Hailo generation per request")
+        for call in fake_vlm.generate_calls:
+            self.assertEqual([m["role"] for m in call["prompt"]], ["system", "user"])
+        for result in (first, second):
+            self.assertEqual(result.stats.context_tokens_before, 0)
+            self.assertEqual(result.stats.prompt_tokens, 14)
+        self.assertEqual(fake_vlm.usage, 0, "nothing is left in the Hailo between requests")
+        self.assertNotIn("system_prompt_cache", second.stats.log_line())
 
 
 class BridgeStreamingTests(unittest.TestCase):
@@ -604,7 +540,7 @@ class BridgeStreamingTests(unittest.TestCase):
         self.assertTrue(sink.chunks[-1]["done"])
         self.assertEqual(application.handle("GET", "/healthz").body["status"], "degraded")
 
-    def test_system_only_request_primes_the_cache_without_answering(self) -> None:
+    def test_system_only_request_is_rejected_without_inference(self) -> None:
         backend = FakeBackend()
         application = BridgeApplication(self.config, backend, SafeTelemetry(None))
         body = json.dumps(
@@ -616,10 +552,7 @@ class BridgeStreamingTests(unittest.TestCase):
         ).encode()
         with redirect_stderr(io.StringIO()):
             response = application.handle("POST", "/api/chat", body)
-        self.assertEqual(response.status, 200)
-        self.assertEqual(response.body["done_reason"], "load")
-        self.assertEqual(response.body["message"]["content"], "")
-        self.assertEqual(backend.primed, ["be brief"])
+        self.assertEqual(response.status, 400)
         self.assertEqual(backend.calls, [])
 
     def test_telemetry_records_generation_metrics_but_no_text(self) -> None:

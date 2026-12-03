@@ -176,10 +176,9 @@ generates through Hailo's streaming `generate()`, so it can report per request
 the lock wait, prompt tokens, time to first token, output tokens, tokens/s,
 and whether the cap was hit, and so it stops generating as soon as the client
 hangs up (Escape or a new question no longer leaves the Hailo busy). It owns
-neither conversation history nor camera access and clears Hailo context after
-each generation; the one exception is a snapshot of the fixed system prompt,
-read once (Independence primes it at voice startup) and restored for each
-request instead of being re-read. The snapshot never contains user content.
+neither conversation history nor camera access, keeps no state between
+requests, and clears Hailo context after each generation; every request is
+read in full, system prompt included.
 It binds numeric loopback only. Its log lines and optional `hailo_vlm.*` JSONL
 contain counts and timings, never prompts, image data, or answers. See
 [raspberry-pi-hailo-qwen3.md](raspberry-pi-hailo-qwen3.md) for installation and

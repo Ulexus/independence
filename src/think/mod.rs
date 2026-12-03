@@ -369,37 +369,6 @@ impl OllamaClient {
         &self.config.model
     }
 
-    /// Asks the local Hailo bridge to read the system message once and keep
-    /// it loaded, so later questions do not re-read it. Sends only the fixed
-    /// system message, never conversation content. Returns whether the
-    /// bridge reports the system message as cached.
-    pub async fn prime_instructions(&self) -> Result<bool, ThinkError> {
-        let endpoint = self.config.chat_url()?;
-        let request = ChatRequest {
-            model: self.config.model.clone(),
-            messages: vec![ChatMessage::system(&self.instructions)],
-            stream: false,
-            keep_alive: None,
-            options: None,
-        };
-        let response = self
-            .http
-            .post(endpoint.clone())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|source| ThinkError::Request { endpoint, source })?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(http_error(status, response).await);
-        }
-        let primed = response
-            .json::<PrimeResponse>()
-            .await
-            .map_err(ThinkError::InvalidResponse)?;
-        Ok(primed.system_prompt_cached.unwrap_or(false))
-    }
-
     pub fn supports_images(&self) -> bool {
         matches!(self.capabilities().image_input, CapabilityStatus::Supported)
     }
@@ -952,11 +921,6 @@ impl StreamChunk {
         }
         false
     }
-}
-
-#[derive(Deserialize)]
-struct PrimeResponse {
-    system_prompt_cached: Option<bool>,
 }
 
 impl OllamaStatistics {
@@ -1542,35 +1506,6 @@ mod tests {
             assert_eq!(text, "héllo world", "split {split}");
             assert!(done, "split {split}");
         }
-    }
-
-    #[tokio::test]
-    async fn priming_sends_only_the_system_message() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/chat"))
-            .and(body_json(json!({
-                "model": "test-model",
-                "stream": false,
-                "messages": [{"role": "system", "content": voice_instructions()}]
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": ""},
-                "done": true,
-                "done_reason": "load",
-                "system_prompt_cached": true
-            })))
-            .mount(&server)
-            .await;
-
-        let primed = within_test_timeout(
-            client(&server)
-                .with_instructions(voice_instructions())
-                .prime_instructions(),
-        )
-        .await
-        .unwrap();
-        assert!(primed);
     }
 
     #[test]

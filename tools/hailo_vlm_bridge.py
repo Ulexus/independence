@@ -11,9 +11,8 @@ camera consent, and turn authorization.
 
 Generation always runs through Hailo's streaming ``generate()`` so the bridge
 can measure it (time to first token, token counts, tokens/s) and stop it as
-soon as the client goes away. A request whose first message is the system
-prompt can reuse a saved context snapshot of that prompt instead of re-reading
-it every turn. The snapshot holds only the system prompt, never user content.
+soon as the client goes away. Every request is read in full, system prompt
+included: restoring a saved context took longer on the Pi than re-reading it.
 
 The bridge never writes prompts, image bytes, base64 data, or model replies to
 its own logs or optional JSONL telemetry; it records counts and timings only.
@@ -39,7 +38,7 @@ from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
 
-BRIDGE_VERSION = "0.4.0"
+BRIDGE_VERSION = "0.5.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11435
 DEFAULT_MODEL = "qwen3-vl:2b-instruct"
@@ -165,7 +164,6 @@ class BridgeConfig:
     temperature: float = DEFAULT_TEMPERATURE
     seed: int = DEFAULT_SEED
     telemetry_jsonl: str | None = None
-    system_prompt_cache: bool = True
 
     @property
     def endpoint(self) -> str:
@@ -188,7 +186,6 @@ class GenerationStats:
 
     outcome: str = "completed"  # completed | aborted
     lock_wait_ms: int = 0
-    system_prompt_cache: str = "off"  # off | hit | miss | unavailable
     context_tokens_before: int | None = None
     prompt_tokens: int | None = None
     output_tokens: int = 0
@@ -201,7 +198,6 @@ class GenerationStats:
         return {
             "outcome": self.outcome,
             "lock_wait_ms": self.lock_wait_ms,
-            "system_prompt_cache": self.system_prompt_cache,
             "context_tokens_before": self.context_tokens_before,
             "prompt_tokens": self.prompt_tokens,
             "output_tokens": self.output_tokens,
@@ -268,8 +264,6 @@ class VlmBackend(Protocol):
         on_token: TokenSink | None = None,
     ) -> GenerationResult: ...
 
-    def prime_system_prompt(self, text: str) -> bool: ...
-
     def close(self) -> None: ...
 
 
@@ -289,8 +283,7 @@ class HailoVlmBackend:
 
     Hailo's VLM context is cleared after every request.  Independence supplies
     accepted text history again in the next request, rather than leaving private
-    state resident in the accelerator runtime. The only state kept between
-    requests is an optional snapshot of the fixed, non-private system prompt.
+    state resident in the accelerator runtime.
     """
 
     def __init__(
@@ -299,7 +292,6 @@ class HailoVlmBackend:
         max_generated_tokens: int,
         temperature: float = DEFAULT_TEMPERATURE,
         seed: int = DEFAULT_SEED,
-        system_prompt_cache: bool = True,
     ) -> None:
         if not hef_path.is_file():
             raise BackendStartupError(
@@ -325,9 +317,6 @@ class HailoVlmBackend:
         self._vdevice: Any | None = None
         self._vlm: Any | None = None
         self._generation_lock = threading.Lock()
-        self._cache_enabled = system_prompt_cache
-        self._system_text: str | None = None
-        self._system_snapshot: Any | None = None
         self._recovery_sequence: str | None = None
         try:
             params = VDevice.create_params()
@@ -368,97 +357,6 @@ class HailoVlmBackend:
             # expose a device/runtime diagnostic to a caller.
             pass
 
-    def _build_system_snapshot(self, text: str) -> bool:
-        """Read only the system prompt and save that context (lock held).
-
-        Hailo has no "prefill only" call; like Hailo Apps' own context cache,
-        this generates one token so the prompt is read into the context, then
-        saves the context. On success the context still holds the system
-        prompt, so the caller can continue with the remaining messages.
-        """
-
-        self._clear()
-        try:
-            system = [{"role": "system", "content": [{"type": "text", "text": text}]}]
-            with self._vlm.generate(
-                prompt=system,
-                frames=[],
-                temperature=self._temperature,
-                seed=self._seed,
-                max_generated_tokens=1,
-            ) as generation:
-                for _token in generation:
-                    pass
-            snapshot = self._vlm.save_context()
-        except Exception as error:
-            print(
-                "Hailo VLM system prompt cache unavailable: "
-                f"{_safe_exception_detail(error)}; reading the system prompt every request",
-                file=sys.stderr,
-                flush=True,
-            )
-            self._cache_enabled = False
-            self._system_text = None
-            self._system_snapshot = None
-            self._clear()
-            return False
-        if not snapshot:
-            self._cache_enabled = False
-            self._clear()
-            return False
-        self._system_text = text
-        self._system_snapshot = snapshot
-        return True
-
-    def prime_system_prompt(self, text: str) -> bool:
-        """Prepare the system prompt snapshot before the first question."""
-
-        with self._generation_lock:
-            if not self._cache_enabled:
-                return False
-            if self._system_text == text and self._system_snapshot is not None:
-                return True
-            try:
-                return self._build_system_snapshot(text)
-            finally:
-                self._clear()
-
-    def _start_from_system_prompt(
-        self, prompt: list[dict[str, Any]], stats: GenerationStats
-    ) -> list[dict[str, Any]]:
-        """Return the messages still to send, using the snapshot if possible."""
-
-        if not self._cache_enabled or not prompt or prompt[0].get("role") != "system":
-            stats.system_prompt_cache = "off"
-            return prompt
-        text = _single_text(prompt[0])
-        if text is None:
-            stats.system_prompt_cache = "off"
-            return prompt
-        if self._system_text == text and self._system_snapshot is not None:
-            try:
-                self._vlm.load_context(self._system_snapshot)
-            except Exception as error:
-                print(
-                    "Hailo VLM could not restore the system prompt snapshot: "
-                    f"{_safe_exception_detail(error)}; reading it in full",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                self._cache_enabled = False
-                self._system_snapshot = None
-                self._system_text = None
-                self._clear()
-                stats.system_prompt_cache = "unavailable"
-                return prompt
-            stats.system_prompt_cache = "hit"
-            return prompt[1:]
-        if self._build_system_snapshot(text):
-            stats.system_prompt_cache = "miss"
-            return prompt[1:]
-        stats.system_prompt_cache = "unavailable"
-        return prompt
-
     def generate(
         self,
         prompt: list[dict[str, Any]],
@@ -476,14 +374,13 @@ class HailoVlmBackend:
             stats.lock_wait_ms = int((time.monotonic() - waiting_since) * 1000)
             parts: list[str] = []
             try:
-                messages = self._start_from_system_prompt(prompt, stats)
                 stats.context_tokens_before = self._context_usage()
                 started = time.monotonic()
                 first_token_at: float | None = None
                 # Streaming generation, so tokens can be measured, forwarded,
                 # and abandoned the moment the client no longer wants them.
                 with self._vlm.generate(
-                    prompt=messages,
+                    prompt=prompt,
                     frames=frames,
                     temperature=self._temperature,
                     seed=self._seed,
@@ -557,8 +454,6 @@ class HailoVlmBackend:
 
     def close(self) -> None:
         with getattr(self, "_generation_lock", threading.Lock()):
-            self._system_snapshot = None
-            self._system_text = None
             if getattr(self, "_vlm", None) is not None:
                 try:
                     self._vlm.clear_context()
@@ -782,13 +677,6 @@ class BridgeApplication:
         if len(messages) > MAX_MESSAGES:
             raise BridgeError(413, "the local request has too many messages", "too_many_messages")
 
-        if (
-            len(messages) == 1
-            and isinstance(messages[0], dict)
-            and messages[0].get("role") == "system"
-        ):
-            return self._prime(messages[0])
-
         prompt: list[dict[str, Any]] = []
         image_bytes: list[bytes] = []
         text_bytes = 0
@@ -870,37 +758,6 @@ class BridgeApplication:
                 },
             ),
             metadata,
-        )
-
-    def _prime(self, message: dict[str, Any]) -> tuple[BridgeResponse, RequestMetadata]:
-        """A request holding only a system message prepares the system-prompt
-        snapshot without answering anything (Ollama answers an empty chat
-        with ``done_reason: load`` in the same spirit)."""
-
-        content = message.get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise BridgeError(400, "the system message must be non-empty text", "invalid_message")
-        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
-            raise BridgeError(413, "the local message text exceeds the configured size limit", "text_too_large")
-        cached = self._backend.prime_system_prompt(content)
-        print(
-            "Hailo VLM system prompt "
-            + ("loaded and kept for every request" if cached else "cache is off; it is read every request"),
-            file=sys.stderr,
-            flush=True,
-        )
-        return (
-            BridgeResponse(
-                200,
-                {
-                    "model": self._config.model,
-                    "message": {"role": "assistant", "content": ""},
-                    "done": True,
-                    "done_reason": "load",
-                    "system_prompt_cached": cached,
-                },
-            ),
-            RequestMetadata(message_count=1),
         )
 
     def _chat_streaming(
@@ -1255,12 +1112,6 @@ def parse_arguments(argv: list[str] | None = None) -> BridgeConfig:
         default=DEFAULT_SEED,
         help="sampling seed (default: 42)",
     )
-    parser.add_argument(
-        "--no-system-prompt-cache",
-        dest="system_prompt_cache",
-        action="store_false",
-        help="read the system prompt in full on every request instead of reusing a snapshot",
-    )
     arguments = parser.parse_args(argv)
     if not arguments.model.strip():
         parser.error("--model must not be empty")
@@ -1275,7 +1126,6 @@ def parse_arguments(argv: list[str] | None = None) -> BridgeConfig:
         temperature=arguments.temperature,
         seed=arguments.seed,
         telemetry_jsonl=arguments.telemetry_jsonl,
-        system_prompt_cache=arguments.system_prompt_cache,
     )
 
 
@@ -1308,7 +1158,6 @@ def main(argv: list[str] | None = None) -> int:
             config.max_generated_tokens,
             config.temperature,
             config.seed,
-            config.system_prompt_cache,
         )
     except BackendStartupError as error:
         print(f"Hailo VLM bridge did not start: {error}", file=sys.stderr)

@@ -492,11 +492,10 @@ pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), A
                     client = client.keeping_model_loaded();
                 }
                 discover_model_capabilities(&client, backend).await;
-                if backend == ModelBackend::HailoVlm {
-                    prime_voice_instructions(&client).await;
-                } else {
+                if backend == ModelBackend::Ollama {
                     // Like Piper, the model is loaded before "Voice mode is
-                    // ready", and voice mode does not start without it.
+                    // ready", and voice mode does not start without it. (The
+                    // Hailo bridge loads its model before it starts serving.)
                     warm_up_model(&client).await?;
                 }
                 let result = async {
@@ -598,20 +597,6 @@ async fn unload_model(client: &OllamaClient) {
     };
     tracing::info!(target: "process", event = "model_unload", outcome, "process");
     telemetry::run_event("ollama.unload", outcome, telemetry::Fields::new());
-}
-
-/// Asks the Hailo bridge to load the (fixed, non-private) voice system
-/// message once now, so no question has to wait for it to be read again.
-/// Failure only costs speed: the bridge then reads it with each question.
-async fn prime_voice_instructions(client: &OllamaClient) {
-    match client.prime_instructions().await {
-        Ok(true) => speak::process(
-            "model_system_prompt_cached",
-            "the voice system prompt is loaded once and reused for every question",
-        ),
-        Ok(false) => speak::background_warning("model_system_prompt_not_cached"),
-        Err(_) => speak::background_warning("model_system_prompt_prime_failed"),
-    }
 }
 
 fn camera_service_for(selection: CameraBackendSelection) -> CameraService {
