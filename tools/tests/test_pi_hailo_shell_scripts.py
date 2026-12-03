@@ -303,7 +303,6 @@ class RaspberryPiHailoRunScriptTests(unittest.TestCase):
         environment.pop("INDEPENDENCE_LOG", None)
         environment.pop("BRIDGE_TEMPERATURE", None)
         environment.pop("BRIDGE_MAX_GENERATED_TOKENS", None)
-        environment.pop("BRIDGE_SYSTEM_PROMPT_CACHE", None)
         environment.pop("INDEPENDENCE_WHISPER_LANGUAGE", None)
         environment.update(overrides)
         return {key: value for key, value in environment.items() if value != "<unset>"}
@@ -535,14 +534,6 @@ class RaspberryPiHailoRunScriptTests(unittest.TestCase):
         self.assertIn("cargo build --release", result.stderr)
         self.assertIn("/dev/input/by-id", result.stderr)
         self.assertIn("--check", result.stderr)
-
-    def test_system_prompt_cache_can_be_turned_off(self) -> None:
-        result = self._run(BRIDGE_SYSTEM_PROMPT_CACHE="0")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            "--no-system-prompt-cache",
-            json.loads((self.record / "bridge-args.json").read_text()),
-        )
 
     def test_independence_failure_still_stops_the_bridge_and_returns_its_status(self) -> None:
         result = self._run(FAKE_INDEPENDENCE_STATUS="1")

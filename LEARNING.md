@@ -906,11 +906,10 @@ went into *what* we asked it to do:
 - **A cancelled answer kept the Hailo busy.** The bridge held a lock until
   the abandoned generation finished, so the next question queued behind it.
   It now checks between tokens whether the client hung up and stops.
-- **Re-reading the same things.** The ~210-token system prompt is now read
-  once (Independence sends a system-only "prime" request at voice startup;
-  the bridge saves that context with `save_context()` and restores it per
-  question with `load_context()`), and a photo is sent only with the turn
-  that took it.
+- **Re-reading the same things.** A photo is sent only with the turn that
+  took it. (Milestone 8 also read the ~210-token system prompt once and
+  restored a saved copy per question; Milestone 10 removed that because the
+  restore was slower than re-reading. See below.)
 - **Whisper's 30-second window (tried, then turned off).** whisper.cpp
   encodes 30 s of audio even for a 3-second question. `audio_ctx_for` sizes
   the window to the clip, but on the Pi that made Whisper repeat phrases
@@ -931,14 +930,24 @@ How the controller stays in charge with streaming: a streamed sentence is an
 history. Only the complete answer (`TurnResult::Answer { streamed: true }`) is
 written to history, once. Cancel mid-answer and nothing enters history.
 
-Hailo has no "read the prompt without answering" call, so priming generates a
-single token from the system message alone (the same trick Hailo Apps uses
-for its context cache). If that ever hurts answer quality, start the launcher
-with `BRIDGE_SYSTEM_PROMPT_CACHE=0`.
+Experiment: run `scripts/run-raspberry-pi-hailo.sh`, ask two questions, and
+compare the two `Hailo VLM request:` lines in
+`local-data/logs/hailo-bridge-*.log`: `prompt_tokens` grows with the
+conversation, and `time_to_first_token_ms` shows how soon the first sentence
+could be spoken.
 
-Experiment: run `scripts/run-raspberry-pi-hailo.sh`, ask the same question
-twice, and compare the two `Hailo VLM request:` lines in
-`local-data/logs/hailo-bridge-*.log`: `system_prompt_cache=hit` and a smaller
-`prompt_tokens` on the second show the cache working, and
-`time_to_first_token_ms` shows how soon the first sentence could be spoken.
+### Why the Hailo system prompt cache was removed (Milestone 10)
+
+Milestone 8 saved the Hailo's context after reading the system prompt
+(`save_context()`) and restored it before each question (`load_context()`),
+so the prompt would not be re-read. The timing waterfall showed the cost: the
+bridge's own time to first token was 0.6–1.5 s, but the waterfall's
+"processing" bar was 5.5–7 s, because the restore happened before the
+bridge's timer started. With the cache turned off, first words came about
+5–6 s sooner on the same Pi. Restoring a saved context is not automatically
+faster than re-reading 237 tokens; it was much slower here.
+
+The lesson: measure the whole path a user waits through, not only the part a
+component times itself. And the simpler design is also easier to carry to
+other hardware: the bridge now has no state between requests at all.
 

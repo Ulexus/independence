@@ -31,6 +31,16 @@ discarded when the process ends.
 
 ## Teach Sam About the Latest Milestone
 
+Milestone 10 removes the Hailo system prompt cache. The Pi bridge used to
+save the Hailo's context after reading the system prompt and restore it
+before every question. The waterfall showed that restore cost about 5 s per
+question, more than simply re-reading the prompt; turning it off brought
+first words from 10–15 s down to 4.5–10 s. Now every question is read in
+full from an empty context, and the bridge keeps nothing between requests,
+which is also simpler to move to other hardware. See
+[the milestone](docs/milestones/MILESTONE_10_NO_HAILO_PROMPT_CACHE.md) and
+[why it was removed](LEARNING.md#why-the-hailo-system-prompt-cache-was-removed-milestone-10).
+
 Milestone 9 keeps Piper running. Starting Piper and loading the voice took
 1.1–2.3 s per sentence on the laptop (about 3–4 s on the Pi), while a loaded
 voice speaks a sentence in about 0.03 s. Now one Piper worker loads the voice
