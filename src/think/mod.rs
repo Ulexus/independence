@@ -36,8 +36,7 @@ pub const TEACHER_INSTRUCTIONS: &str = include_str!("teacher.txt");
 pub const VOICE_INSTRUCTIONS: &str = include_str!("voice.txt");
 
 /// The system message used for voice turns: the teacher guidance plus the
-/// voice addition. It is identical on every voice request, which lets the
-/// Hailo bridge keep it loaded instead of re-reading it each turn.
+/// voice addition, identical on every voice request.
 pub fn voice_instructions() -> String {
     format!(
         "{}\n\n{}",
