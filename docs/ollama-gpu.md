@@ -110,3 +110,102 @@ and the output!
 NAME        SIZE       PROCESSOR    CONTEXT
 qwen3:8b    10.0 GB    100% GPU     32768
 ```
+
+# how i configured the gpu on my framework laptop (radeon 780m)
+
+*2026-12-04. framework laptop 13, amd ryzen 9 7940HS with radeon 780M
+integrated graphics, linux mint 22, ollama 0.40.14.*
+
+same problem as the meerkat: ollama found the gpu but skipped it because it's
+integrated.
+
+## what the logs said
+
+```bash
+journalctl -u ollama -b --no-pager | grep -iE "gpu|vulkan|rocm|gfx" | tail
+```
+
+two lines mattered:
+
+```text
+dropping ROCm device — no rocblas support for gfx target ... gfx_target=gfx1103
+dropping integrated GPU; to enable, set OLLAMA_IGPU_ENABLE=1 ... description="AMD Radeon 780M (RADV GFX1103_R1)"
+```
+
+- **rocm** (amd's compute stack) doesn't support the 780M's chip (`gfx1103`),
+  so ollama dropped it. there's a workaround (`HSA_OVERRIDE_GFX_VERSION`), but
+  i didn't need it.
+- **vulkan** (the graphics api, through mesa's `radv` driver) found the 780M
+  fine, but ollama skips integrated gpus unless `OLLAMA_IGPU_ENABLE=1` is set.
+
+the vulkan drivers were already installed (`mesa-vulkan-drivers`,
+`libvulkan1`), and `OLLAMA_VULKAN` was already on by default.
+
+## the file i changed
+
+**`/etc/systemd/system/ollama.service`**, the service file the ollama
+installer created. i added one line under `[Service]`, after `RestartSec=3`:
+
+```ini
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Restart=always
+RestartSec=3
+Environment="OLLAMA_IGPU_ENABLE=1"
+Environment="PATH=..."
+```
+
+```bash
+sudo nano /etc/systemd/system/ollama.service   # add the line, ctrl+o, enter, ctrl+x
+sudo systemctl daemon-reload
+sudo systemctl restart ollama
+```
+
+### why the main file and not `systemctl edit`
+
+on the meerkat i used `sudo systemctl edit ollama`, which puts the line in a
+separate drop-in file (`/etc/systemd/system/ollama.service.d/override.conf`).
+that's the cleaner way: re-running ollama's install script can replace
+`ollama.service`, but not the drop-in. here i edited the main file directly
+because it was simpler. **if `ollama ps` shows `100% CPU` again after an ollama
+update, add the line back** (or move it to a drop-in).
+
+to undo: delete the line, then `daemon-reload` and `restart` again.
+
+## verify
+
+```bash
+ollama run qwen3-vl:4b-instruct "hi"
+ollama ps
+```
+
+```text
+NAME                    ID              SIZE      PROCESSOR    CONTEXT
+qwen3-vl:4b-instruct    ef33995bb2ac    8.0 GB    100% GPU     32768
+```
+
+the bios only reserves 2 GB of memory for the 780M, but vulkan can also use
+shared system memory: ollama's log reported `total="32.3 GiB"` for the gpu,
+so the whole model fit and no bios change was needed. on the gpu ollama also
+raised the context to 32,768 tokens, which is why the model takes 8 GB instead
+of 3.6 GB.
+
+## how much faster
+
+same prompt, `qwen3-vl:4b-instruct`, temperature 0, three runs each:
+
+| | cpu | 780M gpu |
+| --- | --- | --- |
+| writing the answer | 15.5 tokens/s | **28.3 tokens/s** (1.8×) |
+
+(reading speed was too noisy to compare with a 45-token prompt.)
+
+writing speed is mostly limited by memory bandwidth, and 28 tokens/s is close
+to what this laptop's memory (about 90 GB/s) allows. so more speed needs
+faster memory, not a bigger gpu: strix point (about 120 GB/s) or strix halo
+(about 256 GB/s). see `ideas/2026-12-02-pocket-device.md`.
+
+to see it in independence, run `cargo run -- --voice` and read the
+waterfall's `model` row.
