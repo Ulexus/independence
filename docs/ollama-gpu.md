@@ -113,7 +113,7 @@ qwen3:8b    10.0 GB    100% GPU     32768
 
 # how i configured the gpu on my framework laptop (radeon 780m)
 
-*2026-12-04. framework laptop 13, amd ryzen 9 7940HS with radeon 780M
+*2026-12-04. framework laptop 16, amd ryzen 9 7940HS with radeon 780M
 integrated graphics, linux mint 22, ollama 0.40.14.*
 
 same problem as the meerkat: ollama found the gpu but skipped it because it's
