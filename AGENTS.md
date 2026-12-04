@@ -47,7 +47,8 @@ privacy consequence.
 - Report what changed, what was tested, what was not tested, and one useful
   experiment after each milestone.
 - Update user-facing and learning documentation whenever implementation changes.
-  Keep the README's "Teach Sam About the Latest Milestone" section current.
+  Add each milestone to the top of the milestone history
+  (`docs/milestones/README.md`), in plain language for the owner.
 - Do not silently make significant architectural or security decisions. Put
   unresolved choices in an explicit owner-approval section.
 
