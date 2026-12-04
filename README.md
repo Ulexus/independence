@@ -31,6 +31,16 @@ discarded when the process ends.
 
 ## Teach Sam About the Latest Milestone
 
+Milestone 11 lets a voice bring a personality. Put a short text file next to
+a Piper voice, with `.persona.txt` in place of `.onnx`, and choosing that
+voice also adds the text to the model's instructions, between the teacher
+guidance and the "short spoken sentences" rules. Independence stays a teacher
+and learning companion; the persona changes how it talks. Startup shows
+`Voice persona: <file name>`, the text is never logged, and a file over
+2 KB or not UTF-8 stops the launch. Voices without one, like HAL, are
+unchanged. See [the milestone](docs/milestones/MILESTONE_11_VOICE_PERSONA.md)
+and [how to write one](docs/voice-and-language.md#a-personality-for-a-voice).
+
 Milestone 10 removes the Hailo system prompt cache. The Pi bridge used to
 save the Hailo's context after reading the system prompt and restore it
 before every question. The waterfall showed that restore cost about 5 s per

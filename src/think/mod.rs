@@ -17,6 +17,8 @@ use thiserror::Error;
 
 use crate::telemetry::{self, Interaction, OllamaMetricData};
 
+pub mod persona;
+
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 // The Instruct tag is the non-thinking Qwen3-VL variant. It remains a vision
 // model, but avoids spending a large part of a short interaction on a hidden
@@ -35,14 +37,24 @@ pub const TEACHER_INSTRUCTIONS: &str = include_str!("teacher.txt");
 /// the token cap is the enforced bound.
 pub const VOICE_INSTRUCTIONS: &str = include_str!("voice.txt");
 
-/// The system message used for voice turns: the teacher guidance plus the
-/// voice addition, identical on every voice request.
-pub fn voice_instructions() -> String {
-    format!(
-        "{}\n\n{}",
-        TEACHER_INSTRUCTIONS.trim_end(),
-        VOICE_INSTRUCTIONS.trim()
-    )
+/// The system message used for voice turns: the teacher guidance, then the
+/// voice's persona if it has one, then the spoken-answer rules. The rules come
+/// last so a persona cannot push them out of the model's attention. It is
+/// identical on every voice request.
+pub fn voice_instructions(persona: Option<&str>) -> String {
+    match persona.map(str::trim).filter(|persona| !persona.is_empty()) {
+        Some(persona) => format!(
+            "{}\n\n{}\n\n{}",
+            TEACHER_INSTRUCTIONS.trim_end(),
+            persona,
+            VOICE_INSTRUCTIONS.trim()
+        ),
+        None => format!(
+            "{}\n\n{}",
+            TEACHER_INSTRUCTIONS.trim_end(),
+            VOICE_INSTRUCTIONS.trim()
+        ),
+    }
 }
 
 /// One successfully accepted user/assistant exchange.
@@ -1509,14 +1521,38 @@ mod tests {
 
     #[test]
     fn voice_instructions_extend_the_teacher_prompt() {
-        let voice = voice_instructions();
-        assert!(voice.starts_with(TEACHER_INSTRUCTIONS.trim_end()));
-        assert!(voice.ends_with(VOICE_INSTRUCTIONS.trim()));
-        assert!(voice.contains("short spoken sentences"));
+        let voice = voice_instructions(None);
         assert_eq!(
             voice,
-            voice_instructions(),
-            "identical every time, so it can stay cached"
+            format!(
+                "{}\n\n{}",
+                TEACHER_INSTRUCTIONS.trim_end(),
+                VOICE_INSTRUCTIONS.trim()
+            )
+        );
+        assert!(voice.contains("short spoken sentences"));
+        assert_eq!(voice, voice_instructions(None), "identical every time");
+        assert_eq!(
+            voice,
+            voice_instructions(Some("  \n")),
+            "blank is no persona"
+        );
+    }
+
+    #[test]
+    fn a_persona_sits_between_the_teacher_and_the_spoken_answer_rules() {
+        let voice = voice_instructions(Some("  Speak like a ship's captain.\n"));
+        assert_eq!(
+            voice,
+            format!(
+                "{}\n\nSpeak like a ship's captain.\n\n{}",
+                TEACHER_INSTRUCTIONS.trim_end(),
+                VOICE_INSTRUCTIONS.trim()
+            )
+        );
+        assert!(
+            voice.ends_with(VOICE_INSTRUCTIONS.trim()),
+            "the length rules stay last"
         );
     }
 

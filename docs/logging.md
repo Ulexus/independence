@@ -111,6 +111,11 @@ no audio, transcript, or answer text. If a non-English language is paired with
 an English-only Whisper model, the first transcription fails with
 `failure_class=english_only_model` (normally the launch refuses this first).
 
+When the voice has a persona file, a `voice_persona` process event is logged
+and the terminal shows `Voice persona: <file name>`. The persona's text is
+never logged or shown; it goes only into the system message sent to the
+local model. See [voice and language](voice-and-language.md#a-personality-for-a-voice).
+
 ## Timing waterfall
 
 After every voice request that reached the model, Independence prints a
