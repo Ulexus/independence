@@ -294,6 +294,10 @@ pub fn process_status(event: &str, detail: &str) {
 
     if let Some(message) = message {
         status(message);
+    } else if event == "voice_persona" {
+        // The persona's file name only, so the owner can see which
+        // personality the model was asked to take on.
+        status(&format!("Voice persona: {detail}"));
     }
 }
 

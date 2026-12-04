@@ -76,6 +76,10 @@ pub(crate) struct ResolvedVoiceProfile {
     pub whisper_model: PathBuf,
     pub whisper_language: WhisperLanguage,
     pub piper: PiperConfig,
+    /// Where the selected voice's optional persona would be (the voice's
+    /// path with `.persona.txt`). Only the path is resolved here; voice
+    /// startup reads it, and a missing file means no persona.
+    pub voice_persona: PathBuf,
     /// The selected model's name belongs to the backend choice, not to a
     /// hardware profile. The fixture backend deliberately leaves it unused.
     pub model: String,
@@ -283,6 +287,7 @@ fn resolve_with_environment(
             (model, config)
         }
     };
+    let voice_persona = crate::think::persona::persona_path_for_voice(&tts_model);
     let piper = PiperConfig::new(
         environment
             .tts_command
@@ -302,6 +307,7 @@ fn resolve_with_environment(
         whisper_model,
         whisper_language,
         piper,
+        voice_persona,
         model,
         ollama,
         camera_backend,
@@ -420,6 +426,10 @@ mod tests {
             resolved.piper.config_path(),
             std::path::Path::new("local-data/piper/hal/hal.onnx.json")
         );
+        assert_eq!(
+            resolved.voice_persona,
+            std::path::Path::new("local-data/piper/hal/hal.persona.txt")
+        );
     }
 
     #[test]
@@ -446,6 +456,11 @@ mod tests {
         assert_eq!(
             resolved.piper.config_path(),
             std::path::Path::new("voices/es_MX-claude-high.onnx.json")
+        );
+        assert_eq!(
+            resolved.voice_persona,
+            std::path::Path::new("voices/es_MX-claude-high.persona.txt"),
+            "the persona follows the chosen voice, like its config"
         );
     }
 

@@ -151,6 +151,69 @@ Caveats, not yet measured:
 - Whisper sometimes writes Traditional characters even for Mandarin speech.
   The model reads both.
 
+## A personality for a voice
+
+A voice can bring its own personality. Put a text file next to the voice with
+the same name and `.persona.txt` instead of `.onnx`:
+
+```text
+local-data/piper/patrick-stewart/
+  en_US-patrick-stewart-medium.onnx
+  en_US-patrick-stewart-medium.onnx.json
+  en_US-patrick-stewart-medium.persona.txt
+```
+
+When that voice is chosen (`--tts-model` or `INDEPENDENCE_TTS_MODEL`), voice
+mode adds the file's text to the system message, between the teacher
+guidance and the "one to three short spoken sentences" rules. The rules stay
+last so a personality cannot push them aside. A voice without the file (HAL
+today) is unchanged. Startup shows `Voice persona: <file name>` when one is
+loaded.
+
+- Write it as instructions to the model, for example: "Speak in the manner
+  of a patient ship's captain. You are still a teacher and learning
+  companion."
+- It must be UTF-8 text of at most 2,048 bytes; otherwise the launch stops
+  and names the file. Keep it short: the model reads it on every question,
+  and on the Pi every extra sentence adds processing time.
+- It is a request to the model, not enforcement. The Pi's 2B model follows
+  it loosely; the laptop's 4B model follows it better.
+- A Spanish voice's persona can ask the model to answer in Spanish (see the
+  tutor below).
+- On the Pi, copy the persona file along with the voice.
+- `local-data/` is not committed, so personalities stay on your machine.
+
+### Example: a Spanish tutor
+
+A male voice from Spain (`es_ES-davefx-medium`, CC0) with a persona that
+speaks only Spanish and corrects mistakes:
+
+```bash
+voice=local-data/piper/es_ES-davefx-medium
+mkdir -p "$voice"
+curl -fL -o "$voice/es_ES-davefx-medium.onnx" \
+  https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx
+curl -fL -o "$voice/es_ES-davefx-medium.onnx.json" \
+  https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json
+cat > "$voice/es_ES-davefx-medium.persona.txt" <<'PERSONA'
+You are a patient, friendly Spanish tutor from Spain. Speak only Spanish: always answer in Spanish, even when the person speaks English, and never switch to English. Use clear, simple, natural Spanish suited to a learner.
+When the person speaks Spanish, first check it for mistakes. If there is one, begin with the corrected sentence (for example: "Se dice: yo soy estudiante."), then reply to what they said. If they seem lost, say it again in simpler Spanish instead of translating. When it helps them practise, end with a short, easy question.
+Responde siempre y solo en español.
+PERSONA
+
+cargo run -- --voice --input terminal \
+  --tts-model "$voice/es_ES-davefx-medium.onnx" \
+  --whisper-model local-data/whisper/ggml-base.bin \
+  --whisper-language auto
+```
+
+`auto` lets you ask in English or practise in Spanish. On the laptop's 4B
+model (2026-12-03, four typed questions) it answered only in Spanish, began
+with "Se dice: yo soy estudiante." for "yo es estudiante", but missed "al
+playa". Whisper also tidies what you say toward likely words, so some
+mistakes never reach the tutor. (`es_MX-ald-medium`, the other male Spanish
+voice, has a config Piper 1.8 cannot read.)
+
 ## Choosing `es` or `auto`
 
 - `es`: best for Spanish-only practice. English you speak is forced into
@@ -161,8 +224,9 @@ Caveats, not yet measured:
 
 ## What this does not do (yet)
 
-- **The model is not told to tutor or to answer in Spanish.** Ask it ("From
-  now on, answer only in Spanish."). Voice keeps the last six exchanges, so
+- **The model is not told to tutor or to answer in Spanish** unless the
+  voice has a persona that says so (see above). Otherwise ask it ("From now
+  on, answer only in Spanish."); voice keeps the last six exchanges, so
   repeat the request after that.
 - **One voice per run.** A Spanish voice reads any English answer with a
   Spanish accent; HAL reads Spanish badly.

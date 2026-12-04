@@ -486,8 +486,9 @@ pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), A
                 // Voice answers are spoken, so the system message asks for
                 // short spoken sentences (typed mode keeps the plain prompt).
                 let backend = resolved.backend;
+                let persona = load_voice_persona(&resolved.voice_persona)?;
                 let mut client = configured_ollama_client(&resolved)?
-                    .with_instructions(crate::think::voice_instructions());
+                    .with_instructions(crate::think::voice_instructions(persona.as_deref()));
                 if backend == ModelBackend::Ollama {
                     client = client.keeping_model_loaded();
                 }
@@ -561,6 +562,18 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Reads the selected voice's optional persona before any model, camera, or
+/// audio device starts, so a bad file stops the launch at once. Only the
+/// file name is shown, never the text.
+fn load_voice_persona(path: &std::path::Path) -> Result<Option<String>, AppError> {
+    let persona = crate::think::persona::read_voice_persona(path)?;
+    if persona.is_some() {
+        // Shown on screen; the log records only that the event happened.
+        speak::process("voice_persona", file_name(path));
+    }
+    Ok(persona)
 }
 
 /// Loads the laptop model in Ollama and reads the fixed voice system message
@@ -2485,6 +2498,9 @@ pub enum AppError {
         "local speech (Piper) failed while speaking ({0}); Independence stopped. See the log for details"
     )]
     SpeechFailed(&'static str),
+
+    #[error("{0}")]
+    VoicePersona(#[from] crate::think::persona::PersonaError),
 
     #[error("the selected Piper voice cannot run offline: {0}")]
     VoiceNotOffline(#[source] speak::tts::SynthesisError),

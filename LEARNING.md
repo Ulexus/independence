@@ -194,6 +194,19 @@ if Independence itself dies, the operating system closes that input and the
 worker exits the same way. It ignores Ctrl-C so the interrupt is Independence's
 to handle.
 
+### A voice can bring a personality (Milestone 11)
+
+The system message is assembled once at voice startup by
+`voice_instructions` in [`src/think/mod.rs`](src/think/mod.rs): the teacher
+guidance, then an optional persona, then the spoken-answer rules. The persona
+comes from a file next to the Piper voice (`name.persona.txt` beside
+`name.onnx`), found by [`src/think/persona.rs`](src/think/persona.rs). Tying
+it to the voice means choosing a voice is the only setting: a persona cannot
+end up paired with the wrong voice. Ordering is deliberate: small models pay
+most attention to the start and end of a prompt, so the length rules stay
+last. A persona only *asks* the model to behave a certain way; the token cap
+is still what bounds an answer.
+
 This is **not echo cancellation**. Speaker audio can reach a nearby
 microphone; use a selectable headset when that matters. If the output device
 is unavailable, the text on screen remains authoritative and a visible
