@@ -600,3 +600,304 @@ why the next device for Independence is about memory bandwidth more than
 [the pocket-device notes](../ideas/2026-12-02-pocket-device.md).
 
 See also: [how the GPU was set up](ollama-gpu.md).
+
+---
+
+## station 11: read real spec sheets
+
+**The idea.** Everything above, applied to machines you could actually buy.
+For each one, the four numbers that matter for Independence: **memory size**
+(which models fit), **memory type and bus width** (bandwidth, so writing
+speed), **GPU compute units** (reading speed, especially photos), and
+**power** (battery life and heat in a pocket device).
+
+Prices were checked in late 2026, during a memory shortage that roughly
+doubled them; check the links for current ones. Specs come from the
+manufacturers' pages and reviews; confirm the exact configuration in any
+listing before buying.
+
+| # | Product | Chip | GPU (compute units) | Memory | Power | Price seen |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | **Your Framework Laptop 16** (reference) | Ryzen 9 7940HS | Radeon 780M (12) | 64 GB DDR5-5600, 2 sticks, 128-bit | 35–54 W | (owned) |
+| B | [Beelink SER8](https://www.notebookcheck.net/Beelink-SER8-PC-review-with-an-AMD-Ryzen-7-8845HS.857066.0.html) | Ryzen 7 8845HS | Radeon 780M (12) | 32 GB DDR5-5600, 2 sticks, 128-bit | 35–54 W | $500–650 in 2024–25; likely higher now |
+| C | [Framework 13 mainboard (Ryzen 7040)](https://frame.work/marketplace/mainboards) | Ryzen 7 7840U | Radeon 780M (12) | your own DDR5-5600 sticks, 128-bit | 15–30 W | used/refurbished; varies |
+| D | [Minisforum AI X1 Pro](https://www.bestbuy.com/product/minisforum-ai-x1-pro-370-mini-desktop-pc-copilot-support-ai-pc-amd-ryzen-ai-9-hx-370-32gb-memory-1tb-ssd-silver/CGCLRV3LQH) | Ryzen AI 9 HX 370 (Strix Point) | Radeon 890M (16) | 32 GB DDR5-5600, 2 sticks, 128-bit | 15–54 W | ~$1,060–1,360 |
+| E | [GMKtec EVO-X1](https://www.notebookcheck.net/GMKtec-EVO-X1-mini-PC-review-New-boxy-design-with-Oculink-and-Ryzen-AI-9.961452.0.html) | Ryzen AI 9 HX 370 (Strix Point) | Radeon 890M (16) | 32 GB LPDDR5X-7500, soldered, 128-bit | 15–54 W | ~$1,150 |
+| F | [GMKtec EVO-X2](https://www.gmktec.com/products/amd-ryzen%e2%84%a2-ai-max-395-evo-x2-ai-mini-pc) | Ryzen AI Max+ 395 (Strix Halo) | Radeon 8060S (40) | 64 or 128 GB LPDDR5X-8000, soldered, 256-bit | 45–120 W | $2,200 (64 GB), $3,500 (128 GB) |
+| G | [Framework Desktop mainboard](https://frame.work/products/desktop-mainboard-amd-ai-max300) | Ryzen AI Max+ 395 (Strix Halo) | Radeon 8060S (40) | 64 or 128 GB LPDDR5X-8000, soldered, 256-bit | 45–120 W | $1,959 (64 GB system), $3,449 (128 GB); pre-order |
+| H | [Advantech SOM-6873](https://www.advantech.com/en-us/resources/news/advantech%E2%80%99s-new-lineup-driving-native-ai-intelligence-with-the-latest-amd-ryzen%E2%84%A2-embedded-8000-series-processors) (module) | Ryzen Embedded 8000 | Radeon 780M-class (on top models) | up to 96 GB DDR5-5600, 128-bit | 15–54 W | by quote |
+
+Useful facts for the questions:
+
+- Your current model (`qwen3-vl:4b-instruct`) reads about **2.5 GB** of weights
+  per token; on your laptop it writes at about **78%** of the bandwidth
+  ceiling.
+- `qwen3-vl:30b-a3b-instruct` is about **20 GB**, plus about **3 GB** for a
+  32,768-token context, but reads only about **2 GB** per token (station 6's
+  mixture-of-experts idea: only about 3 of its 30 billion weights are used per
+  token).
+- On Linux, an integrated GPU may borrow **about half of the RAM** by default
+  (your 64 GB laptop: about 31 GB). Strix Halo machines can be set to give the
+  GPU much more.
+- Your laptop reads a 1,538-token photo in about **8 s**.
+
+**Questions**
+
+1. Work out the bandwidth (GB/s) of each product A–H. (Station 5: MT/s ×
+   bytes per transfer. 128-bit = 16 bytes, 256-bit = 32 bytes.)
+2. Predict how fast each would *write* with your current 4B model
+   (bandwidth ÷ 2.5 GB × 0.78). Which ones would feel about the same as your
+   laptop?
+3. D and E have the **same chip**. Which is faster for Independence, by about
+   how much, and why?
+4. B costs far less than your laptop did. Why would Independence run about as
+   fast on it?
+5. Which products could run `qwen3-vl:30b-a3b-instruct` entirely on the GPU
+   (about 23 GB) with default Linux settings?
+6. Rank the products by how fast they'd **read a photo**. Roughly how long
+   would F take for the photo your laptop reads in 8 s?
+7. You're building **Independence Lite**: a battery-powered, pocket-sized
+   device that works like your laptop does today. Which product is the best
+   starting point, and which is the best path to a real product?
+8. Is the 128 GB EVO-X2 (F) worth $1,300 more than the 64 GB one for
+   Independence? What would you have to want to run to need it?
+9. You have **$1,200** and want to learn whether a smarter model fixes
+   Independence's answer quality. Which would you buy, and what would you
+   test first?
+10. A listing says "Ryzen 7 8845HS, 16 GB DDR5-5600 (1 × 16 GB)". What two
+    problems does that single stick of memory cause for Independence?
+
+<details><summary>answers</summary>
+
+1. **Bandwidth:**
+   - A, B, C, D, H (DDR5-5600, 128-bit): 5,600 × 16 ≈ **90 GB/s**
+   - E (LPDDR5X-7500, 128-bit): 7,500 × 16 = **120 GB/s**
+   - F, G (LPDDR5X-8000, 256-bit): 8,000 × 32 = **256 GB/s**
+
+2. **Writing speed with the 4B model:** 90 ÷ 2.5 × 0.78 ≈ **28 tokens/s**
+   (A, B, C, D, H, all the same as your laptop); E ≈ **37**; F and G ≈ **80**.
+   (C may be a little lower at 15–30 W; see question 7.)
+
+3. **E**, by about a third (120 vs 90 GB/s). Same chip, but E's soldered
+   LPDDR5X-7500 is faster than D's removable DDR5-5600 sticks. For
+   Independence the memory matters more than the chip's name.
+
+4. Same GPU (780M) and the same memory (DDR5-5600, two sticks), so the same
+   bandwidth, and writing speed is set by bandwidth. Your laptop's extra cost
+   paid for the screen, keyboard and battery, not for model speed.
+
+5. You need roughly 23–24 GB the GPU can borrow, so about **48 GB or more of
+   RAM** with default settings: **A** (64 GB, about 31 GB borrowable), **F and
+   G** (64 or 128 GB, and they can be set to give the GPU even more), and
+   **H** if fitted with 64 GB or more. B, D and E come with 32 GB (about 16 GB
+   borrowable): not by default. (Linux's limit can be raised, but on a 32 GB
+   machine the model would leave little room for everything else.)
+
+6. Reading depends mostly on compute units: **F = G (40) > D = E (16) >
+   A = B = C = H (12)**, with C slowest because of its lower power limit.
+   F has about 3.3× the compute units of your 780M, so roughly 8 ÷ 3.3 ≈
+   **2.5–3 s** for the same photo. (A rough estimate: clock speeds and drivers
+   matter too. Measure before trusting it.)
+
+7. **Starting point: C**, the Framework 13 mainboard. It's a bare board made
+   to run on its own from USB-C power, it's designed for a battery, it uses
+   15–30 W, and it has the same GPU and bandwidth as your laptop. Expect
+   writing close to today's and somewhat slower photo reading at low power;
+   measure it. **Path to a product: H**, the Advantech module, because it's
+   built for carrier boards and has long-term supply, which a consumer laptop
+   board doesn't promise.
+
+8. For Independence, **probably not**. 64 GB already fits the 30B-A3B model
+   with room to spare. 128 GB only matters for models over about 50 GB, such
+   as a dense 70-billion-weight model (about 40 GB, but it would write at only
+   256 ÷ 40 × 0.78 ≈ **5 tokens/s**, too slow to talk to) or a very large
+   mixture-of-experts model. Spend the money only once a bigger model is shown
+   to be worth it.
+
+9. **Cheapest test first: your own laptop.** Download
+   `qwen3-vl:30b-a3b-instruct` (free) and see whether it fixes the answers
+   that were wrong. Your laptop can already run it. Then, if it's clearly
+   smarter, the $1,200 is better saved toward F (the EVO-X2, about 3× the
+   bandwidth) than spent on E (only about a third faster than what you
+   have).
+
+10. (1) **Single channel:** one stick uses only one 64-bit channel, so
+    bandwidth halves to about 45 GB/s, and writing drops to about 14 tokens/s.
+    (2) **16 GB total:** the GPU can borrow only about 8 GB, enough for the 4B
+    model but nothing bigger. Buy two matching sticks (2 × 16 GB or more).
+
+</details>
+
+---
+
+## station 12: who makes what
+
+**The idea.** No single company makes a computer. A laptop is a stack of
+companies, the way a restaurant meal is a chain from farm to plate:
+
+```
+designs the chip ──► manufactures it ──► puts it on a board ──► sells the device
+     AMD               TSMC (Taiwan)      Framework, GMKtec,      Framework, Amazon
+                                          Advantech (modules)     sellers, ...
+  + memory chips from Samsung, SK hynix or Micron
+  + Wi-Fi, SSD, camera, ... from many more
+  + software and models from yet others
+```
+
+**Words to know**
+
+| Word | Meaning |
+| --- | --- |
+| chip designer | the company that designs the chip (AMD, Intel, NVIDIA, Apple, Qualcomm, Broadcom) |
+| fab / foundry | a factory that manufactures chips. TSMC makes most of the world's advanced ones. |
+| fabless | a designer without its own factory. AMD has been fabless since 2009. |
+| Arm (the company) | designs processor cores and licenses them to other companies (the Pi's cores are Arm designs) |
+| SoC / APU | "system on a chip": CPU, GPU and more on one chip. AMD calls its version an APU. |
+| codename | a chip family's internal name (Phoenix, Strix Point, Strix Halo). Product names change; codenames tell you what's really inside. |
+| OEM / ODM | the brand that sells the device / the factory that designs and builds it for them. Many Shenzhen mini PC brands use the same ODM boards. |
+| module maker | turns a chip into a computer-on-module (congatec, Advantech, ARBOR, SolidRun) |
+| vendor ID | a 4-digit code every PCI and USB device reports, saying who made it |
+
+### the companies in Independence
+
+| Company | Where | Makes | In Independence |
+| --- | --- | --- | --- |
+| **AMD** | USA | Ryzen CPUs, Radeon GPUs, XDNA NPUs, ROCm | your laptop's chip; Strix Point and Halo |
+| **TSMC** | Taiwan | manufactures chips for AMD, Apple, NVIDIA, Qualcomm, ... | builds the chips AMD designs |
+| **Samsung, SK hynix, Micron** | Korea, Korea, USA | memory (DRAM) chips | inside every memory stick and soldered memory; the 2026 shortage |
+| **Intel** | USA | Core CPUs, Arc GPUs | your Meerkat (Iris Xe graphics) |
+| **NVIDIA** | USA | GeForce GPUs, CUDA, Jetson boards | not used (most AI hardware is NVIDIA) |
+| **Apple, Qualcomm** | USA | M-series, Snapdragon chips | not used (Apple's M chips also use unified memory) |
+| **Arm** | UK | processor core designs | the Pi 5's Cortex-A76 cores |
+| **Broadcom** | USA | the Pi 5's chip (BCM2712) | the Pi |
+| **Raspberry Pi Ltd** | UK | Pi boards, Camera Module 3 | the Pi and its camera |
+| **Hailo** | Israel | AI accelerators (Hailo-10H) | the Pi's model runs on it |
+| **Framework** | USA | repairable laptops and mainboards | your laptop |
+| **GMKtec, Beelink, Minisforum** | China (Shenzhen) | mini PCs | the EVO-X1/X2, SER8, AI X1 Pro |
+| **congatec, Advantech, ARBOR, SolidRun** | Germany, Taiwan, Taiwan, Israel | computer-on-modules | the product path |
+| **Alibaba (Qwen team)** | China | Qwen models | the language model |
+| **OpenAI** | USA | Whisper (open weights) | speech to text |
+| **Open Home Foundation** | international | Piper (originally from the Rhasspy project) | text to speech |
+| **Ollama; ggml-org (llama.cpp)** | USA; open source | the model runner | runs the model on your GPU |
+| **Khronos Group** | industry group | the Vulkan standard | how Ollama talks to the 780M |
+| **Mesa** (open source) | community | RADV, the Vulkan driver for AMD | the "RADV" in Ollama's log |
+
+### decoding AMD's names
+
+The old style, used by your laptop:
+
+```
+Ryzen 9 7940HS
+      │ ││││└┴─ HS = high-performance thin laptop (U = low power, HX = maximum power)
+      │ │││└─── feature digit
+      │ ││└──── 4 = Zen 4 cores
+      │ │└───── 9 = market segment (9 = the high end)
+      │ └────── 7 = 2023 model year
+      └──────── 9 = tier (3, 5, 7, 9: higher is faster)
+```
+
+The new style (2024 on) is simpler: **Ryzen AI 9 HX 370** = "AI" brand, tier
+9, HX = maximum power, 3xx = 2024–25 generation, 70 = position in it.
+**Ryzen AI Max+ 395** is the Strix Halo family.
+
+| Codename | Products | GPU | Cores |
+| --- | --- | --- | --- |
+| Phoenix | Ryzen 7040 (your 7940HS, 7840U) | Radeon 780M | Zen 4 |
+| Hawk Point | Ryzen 8040 (8845HS), Ryzen Embedded 8000 | Radeon 780M | Zen 4 (a Phoenix refresh) |
+| Strix Point | Ryzen AI 300 (HX 370), Ryzen AI Embedded P100 | Radeon 890M | Zen 5 |
+| Strix Halo | Ryzen AI Max 300 (Max+ 395), Ryzen AI Embedded X100 | Radeon 8060S | Zen 5 |
+| Gorgon Halo | Ryzen AI Max 400 | (newer; not covered here) | |
+
+**Try it**
+
+```bash
+lscpu | grep -E "Vendor ID|Model name"
+lspci -nn | grep -E "VGA|Network|Non-Volatile|Signal processing"
+lsusb
+cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/bios_vendor
+sudo dmidecode -t memory | grep -E "^\s+(Manufacturer|Part Number):"
+```
+
+What it showed on this laptop:
+
+- `AuthenticAMD`, `AMD Ryzen 9 7940HS w/ Radeon 780M Graphics`
+- `VGA ... [AMD/ATI] Phoenix1 [1002:15bf]`: the GPU, with its codename
+- `Network controller: MEDIATEK Corp. MT7922 ... [14c3:0616]`: the Wi-Fi
+- `Non-Volatile memory controller: Sandisk Corp WD Black SN850X ... [15b7:5030]`: the SSD
+- `Signal processing controller: ... AMD IPU Device [1022:1502]`: the **NPU**,
+  the AI accelerator Independence doesn't use (yet)
+- `lsusb`: `Realtek Semiconductor Corp. Laptop Camera`, `Goodix Fingerprint`,
+  `Framework Laptop 16 Keyboard Module`, `Genesys Logic` hubs
+- `Framework`, `INSYDE Corp.` (Insyde wrote the BIOS)
+- `dmidecode`: the maker of your memory sticks (you'll see it; it wasn't
+  checked here because it needs your password)
+
+The `[1002:15bf]` part is the vendor ID and device ID. **1002** and **1022**
+are both AMD (1002 was ATI's, the graphics company AMD bought in 2006),
+**8086** is Intel, **10de** is NVIDIA.
+
+**Questions**
+
+1. Which company designed your CPU, GPU and NPU? Which company manufactured
+   the physical chip?
+2. Who made your Wi-Fi, your SSD and your camera? Which command told you each?
+3. Which company made your memory sticks?
+4. Decode **Ryzen 7 8845HS**: year, tier, core generation, power class. Which
+   codename is it?
+5. In station 11, group products A–H by codename. Which groups would run
+   Independence at the same speed?
+6. On the Pi: who designed the CPU cores, who made the chip, who made the
+   board, who made the AI accelerator?
+7. Why did the 2026 memory shortage raise the price of *every* product in
+   station 11, from every brand?
+8. Which parts of Independence's software come from which companies? Which
+   could be swapped for another company's without changing the hardware?
+9. If you built a product on the Advantech module (H), list the companies you
+   would depend on. Which one would be hardest to replace?
+10. Your laptop has an NPU (`AMD IPU Device`). Why might Independence use it
+    someday, and why doesn't it now?
+
+<details><summary>answers</summary>
+
+1. **AMD** designed all three (they're one chip). **TSMC** manufactured it;
+   AMD has no factories of its own.
+2. Wi-Fi: **MediaTek** (`lspci`). SSD: a **WD Black** drive, listed under
+   **SanDisk** (Western Digital's flash-storage business, which became its
+   own company, SanDisk, in 2025; `lspci`). Camera: **Realtek** (`lsusb`).
+3. Whatever `dmidecode` printed under "Manufacturer": most likely Samsung,
+   SK hynix or Micron (or a brand like Crucial, which is Micron).
+4. Ryzen **7** = tier; first **8** = 2024 model year; second **8** = market
+   segment (the upper end of Ryzen 7); **4** = Zen 4; **5** = feature digit
+   (the higher version); **HS** = high-performance thin laptop. Codename
+   **Hawk Point**, a refresh of your Phoenix chip, with the same 780M GPU.
+5. **Phoenix/Hawk Point (780M):** A, B, C, H. **Strix Point (890M):** D, E.
+   **Strix Halo (8060S):** F, G. Same codename doesn't guarantee the same
+   speed, though: memory decides writing speed, which is why D and E differ
+   (station 11, question 3).
+6. Cores: **Arm** (Cortex-A76). Chip: **Broadcom** (BCM2712). Board:
+   **Raspberry Pi Ltd**. Accelerator: **Hailo**.
+7. Almost all DRAM comes from three companies (Samsung, SK hynix, Micron).
+   Every brand buys from the same few suppliers, so when memory gets scarce,
+   everyone's price goes up.
+8. Model: **Alibaba** (Qwen). Speech to text: **OpenAI** (Whisper, run by
+   ggml-org's whisper.cpp). Speech: **Open Home Foundation** (Piper). Runner:
+   **Ollama** and **ggml-org** (llama.cpp). GPU access: **Khronos** (Vulkan)
+   and **Mesa** (RADV), on **AMD**'s `amdgpu` kernel driver. All of it is
+   swappable software: another model, another speech engine, another runner.
+   The hardware stays the same; Independence's Ollama backend already accepts
+   any model Ollama can run.
+9. **AMD** (chip design), **TSMC** (manufacturing), a **memory maker**,
+   **Advantech** (module), whoever makes and assembles **your carrier board**,
+   and the makers of the microphone, speaker, camera, battery and case. The
+   hardest to replace is **AMD's chip** (and TSMC behind it): switching
+   would mean a different module and different carrier board. Advantech is
+   easier, since COM Express is a standard and congatec makes compatible
+   modules.
+10. An NPU runs AI models using far less power than the GPU, which is ideal
+    for a battery device. Independence doesn't use it yet because Ollama and
+    llama.cpp don't run models on AMD's NPU on Linux; that needs AMD's own
+    tools (Ryzen AI software) and specially converted models. A good future
+    experiment, not a quick switch. (True as of late 2026; check again,
+    since NPU support is changing quickly.)
+
+</details>
