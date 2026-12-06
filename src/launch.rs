@@ -183,6 +183,16 @@ pub struct VoiceLaunchOptions {
     pub whisper_language: Option<WhisperLanguage>,
     /// `--headset auto|off`; absent means `auto`.
     pub headset: Option<HeadsetDetection>,
+    /// `--language`: what you speak and hear. Chooses an installed voice for
+    /// that language and, unless `--whisper-language` says otherwise, what
+    /// Whisper listens for.
+    pub language: Option<WhisperLanguage>,
+    /// `--region`: which regional voice (`MX`, `ES`), upper case.
+    pub region: Option<String>,
+    /// `--voice-name`: one installed voice by file or folder name.
+    pub voice_name: Option<String>,
+    /// `--check`: show what would be used and check its files; start nothing.
+    pub check: bool,
 }
 
 /// The top-level action selected from argv.
@@ -193,10 +203,12 @@ pub enum LaunchCommand {
     Dictate {
         audio_input: Option<String>,
     },
-    Voice(VoiceLaunchOptions),
+    Voice(Box<VoiceLaunchOptions>),
     ListAudioOutputs,
     ListAudioInputs,
     ListInputDevices,
+    /// The installed Piper voices and the options that choose each one.
+    ListVoices,
     SpeakTest {
         audio_output: Option<String>,
     },
@@ -221,7 +233,10 @@ pub fn parse_arguments(arguments: &[OsString]) -> Result<LaunchCommand, String> 
         ["--audio-devices"] => Ok(LaunchCommand::ListAudioOutputs),
         ["--audio-input-devices"] => Ok(LaunchCommand::ListAudioInputs),
         ["--input-devices"] => Ok(LaunchCommand::ListInputDevices),
-        ["--voice", remaining @ ..] => parse_voice_options(remaining).map(LaunchCommand::Voice),
+        ["--voices"] => Ok(LaunchCommand::ListVoices),
+        ["--voice", remaining @ ..] => {
+            parse_voice_options(remaining).map(|options| LaunchCommand::Voice(Box::new(options)))
+        }
         ["--speak-test", remaining @ ..] => parse_speak_test_options(remaining)
             .map(|audio_output| LaunchCommand::SpeakTest { audio_output }),
         _ => Err("unrecognized command-line arguments".into()),
@@ -235,6 +250,14 @@ fn parse_voice_options(values: &[&str]) -> Result<VoiceLaunchOptions, String> {
         let flag = values[index];
         if flag == "--mode" {
             return Err(NO_MODE_OPTION.into());
+        }
+        if flag == "--check" {
+            if options.check {
+                return Err("--check may be provided only once".into());
+            }
+            options.check = true;
+            index += 1;
+            continue;
         }
         let value = values
             .get(index + 1)
@@ -288,6 +311,17 @@ fn parse_voice_options(values: &[&str]) -> Result<VoiceLaunchOptions, String> {
                 HeadsetDetection::parse(value)?,
                 "--headset",
             )?,
+            "--language" => set_once(&mut options.language, parse_language(value)?, "--language")?,
+            "--region" => set_once(
+                &mut options.region,
+                crate::voices::parse_region(value)?,
+                "--region",
+            )?,
+            "--voice-name" => set_once(
+                &mut options.voice_name,
+                crate::voices::parse_voice_name(value)?,
+                "--voice-name",
+            )?,
             "--audio-backend" => {
                 return Err("`--audio-backend` was renamed to `--backend`".into());
             }
@@ -296,6 +330,18 @@ fn parse_voice_options(values: &[&str]) -> Result<VoiceLaunchOptions, String> {
         index += 2;
     }
     Ok(options)
+}
+
+/// A language you will speak and hear: a code (`es`) or a name Whisper knows
+/// (`spanish`). Not `auto`: a voice speaks one language.
+fn parse_language(value: &str) -> Result<WhisperLanguage, String> {
+    let language = WhisperLanguage::parse(value).map_err(|error| format!("--language: {error}"))?;
+    if language.code() == "auto" {
+        return Err(
+            "--language needs one language, such as es; to detect each recording use --whisper-language auto".into(),
+        );
+    }
+    Ok(language)
 }
 
 fn parse_dictate_options(values: &[&str]) -> Result<Option<String>, String> {
@@ -350,7 +396,7 @@ mod tests {
                 "--profile",
                 "raspberry-pi",
             ]),
-            Ok(LaunchCommand::Voice(VoiceLaunchOptions {
+            Ok(LaunchCommand::Voice(Box::new(VoiceLaunchOptions {
                 profile: Some(HardwareProfile::RaspberryPi),
                 input: Some(VoiceInputMode::Buttons),
                 input_device: Some("/dev/input/by-id/usb-controller-event-kbd".into()),
@@ -363,8 +409,54 @@ mod tests {
                 whisper_model: None,
                 whisper_language: None,
                 headset: None,
-            }))
+                language: None,
+                region: None,
+                voice_name: None,
+                check: false,
+            })))
         );
+    }
+
+    #[test]
+    fn language_region_voice_name_and_check_are_parsed() {
+        let LaunchCommand::Voice(options) = parse(&[
+            "--voice",
+            "--language",
+            "Spanish",
+            "--region",
+            "mx",
+            "--check",
+            "--voice-name",
+            "es_MX-claude-high",
+        ])
+        .unwrap() else {
+            panic!("expected voice options");
+        };
+        assert_eq!(options.language.unwrap().code(), "es");
+        assert_eq!(options.region.as_deref(), Some("MX"));
+        assert_eq!(options.voice_name.as_deref(), Some("es_MX-claude-high"));
+        assert!(options.check);
+
+        for (arguments, expected) in [
+            (
+                &["--voice", "--language", "auto"][..],
+                "--whisper-language auto",
+            ),
+            (&["--voice", "--language", "klingon"][..], "--language"),
+            (
+                &["--voice", "--region", "Mexico"][..],
+                "--region takes a region code",
+            ),
+            (
+                &["--voice", "--voice-name", "../hal"][..],
+                "--voice-name takes",
+            ),
+            (&["--voice", "--check", "--check"][..], "only once"),
+        ] {
+            let error = parse(arguments).unwrap_err();
+            assert!(error.contains(expected), "{arguments:?}: {error}");
+        }
+        assert_eq!(parse(&["--voices"]).unwrap(), LaunchCommand::ListVoices);
     }
 
     #[test]

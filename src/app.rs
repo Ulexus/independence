@@ -319,6 +319,71 @@ pub fn list_audio_outputs() -> Result<(), AppError> {
     speak::list_audio_outputs().map_err(AppError::AudioOutput)
 }
 
+/// `--voice --check`: what voice mode would use, and whether those files are
+/// there. Opens no device and loads no model; the model server and Piper
+/// program are checked by the launcher scripts.
+fn check_voice_setup(resolved: &profile::ResolvedVoiceProfile) -> Result<(), AppError> {
+    let mut lines = Vec::new();
+    let mut problems = Vec::new();
+    let mut file = |label: &str, path: &std::path::Path, detail: String| {
+        let found = path.is_file();
+        lines.push((found, format!("{label}: {}{detail}", path.display())));
+        if !found {
+            problems.push(format!("{label} not found: {}", path.display()));
+        }
+    };
+    let voice = match &resolved.chosen_voice {
+        Some(voice) => format!(" ({})", voice.speaks()),
+        None => String::new(),
+    };
+    file("Voice", resolved.piper.model_path(), voice);
+    file(
+        "Voice settings",
+        resolved.piper.config_path(),
+        String::new(),
+    );
+    file(
+        "Whisper model",
+        &resolved.whisper_model,
+        format!(", listening for {}", resolved.whisper_language.code()),
+    );
+    let persona = if resolved.voice_persona.is_file() {
+        file_name(&resolved.voice_persona)
+    } else {
+        "none".to_owned()
+    };
+    lines.push((true, format!("Persona: {persona}")));
+    lines.push((true, format!("Model: {}", resolved.model)));
+    interface::voice_check(&lines);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::SetupCheck(problems.join("; ")))
+    }
+}
+
+/// Lists the installed Piper voices (from their settings files only; no
+/// voice is loaded) and the `--voice` options that choose each one.
+pub fn list_voices() {
+    let directory = std::env::var_os("INDEPENDENCE_VOICES_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(crate::voices::DEFAULT_VOICES_DIR));
+    let voices = crate::voices::installed(&directory);
+    let rows: Vec<_> = voices
+        .iter()
+        .map(|voice| {
+            let persona = crate::think::persona::persona_path_for_voice(&voice.model).is_file();
+            (
+                voice.name(),
+                voice.speaks(),
+                persona,
+                crate::voices::options_for(voice, &voices),
+            )
+        })
+        .collect();
+    interface::voices(&directory.display().to_string(), &rows);
+}
+
 /// Lists microphone devices through CPAL without opening a stream, loading
 /// Whisper, or constructing a voice/controller runtime.
 pub fn list_audio_inputs() -> Result<(), AppError> {
@@ -469,7 +534,28 @@ pub async fn run_voice_with_output(audio_output_id: Option<String>) -> Result<()
 /// button source.  Both sources send the same `VoiceControlEvent` values into
 /// one `VoiceRuntime`; neither gets a special controller path.
 pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), AppError> {
-    let mut resolved = profile::resolve_voice_profile(&options).map_err(AppError::Profile)?;
+    let mut resolved = profile::resolve_voice_profile(&options).map_err(|error| match error {
+        // A voice question or conflict is about the voice, not the hardware
+        // profile; show it as it is.
+        profile::ProfileError::VoiceChoice(_) | profile::ProfileError::TwoVoiceChoices => {
+            AppError::SetupCheck(error.to_string())
+        }
+        other => AppError::Profile(other),
+    })?;
+    if options.check {
+        return check_voice_setup(&resolved);
+    }
+    if let Some(voice) = &resolved.chosen_voice {
+        speak::process(
+            "voice_chosen",
+            format!(
+                "{} ({}), Whisper listening for {}",
+                voice.name(),
+                voice.speaks(),
+                resolved.whisper_language.code()
+            ),
+        );
+    }
 
     // Profile resolution reads only command-line/environment configuration.
     // Ephemeral Mode begins immediately at launch in every input mode; the
@@ -2525,6 +2611,9 @@ async fn send_camera_event(
 pub enum AppError {
     #[error("could not configure local inference: {0}")]
     Configuration(#[from] ThinkError),
+
+    #[error("{0}")]
+    SetupCheck(String),
 
     #[error("security lifecycle rejected the requested operation: {0}")]
     Security(#[source] SecurityError),

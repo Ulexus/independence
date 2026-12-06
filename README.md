@@ -53,6 +53,10 @@ INDEPENDENCE_PIPER_COMMAND=~/.local/share/independence/piper-venv/bin/piper \
   cargo run -- --voice --input terminal
 ```
 
+Practise another language with `--language` and a regional voice with
+`--region`, e.g. `cargo run -- --voice --language es --region MX`
+(`cargo run -- --voices` lists the installed voices).
+
 Other voices, other languages, and voice personalities:
 [voice and language](docs/voice-and-language.md). With USB-C EarPods plugged
 in, voice mode uses their microphone and buttons: [headsets](docs/headsets.md).

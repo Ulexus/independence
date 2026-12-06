@@ -259,6 +259,26 @@ is unavailable, the text on screen remains authoritative and a visible
 warning says the audio could not play. If Piper fails, voice mode stops with
 an error.
 
+### Voices are found, not listed (Milestone 13)
+
+`--language es --region MX` has no table saying "Mexican Spanish is
+`es_MX-claude-high`". Every Piper voice ships with a settings file
+(`.onnx.json`) that already says what it speaks, `"code": "es_MX"`, so
+[`src/voices.rs`](src/voices.rs) reads those files and filters by language,
+then region. A voice downloaded tomorrow works with no code change. Codes are
+written two ways in the wild (`es_MX`, `en-us`), so it splits on either and
+compares `es`/`MX` without caring about case.
+
+`choose` never guesses. Its answer is one of three: `Chosen(voice)`,
+`Ask { detail, options }` ("Spain or Mexico?", or "which voice?" when HAL and
+Patrick Stewart share US English), or `Missing` with what is installed.
+Today the launcher prints `Ask` as "Which voice? … Choose one with --region
+ES or --region MX". It is data rather than an error string on purpose:
+Independence is meant to become something you configure by talking ("let's
+start the Spanish tutor"), and the same answer is what it would *say*. That
+is also why the choosing lives in Independence rather than in a launcher
+script: a script can't answer a question asked out loud.
+
 ## Observability follows ownership, not dialogue
 
 [`src/telemetry.rs`](src/telemetry.rs) adds a fifth, deliberately passive

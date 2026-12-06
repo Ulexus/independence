@@ -61,10 +61,39 @@ Each voice has its own license in its model card.
 ### Laptop
 
 ```bash
-cargo run -- --voice \
-  --tts-model local-data/piper/es_MX-claude-high/es_MX-claude-high.onnx \
-  --whisper-model local-data/whisper/ggml-base.bin \
-  --whisper-language auto
+cargo run -- --voice --language es --region MX
+```
+
+- **`--language`** is what you speak and hear: a code (`es`) or a name
+  (`spanish`). Whisper listens for it, with the multilingual
+  `ggml-base.bin` unless you choose a Whisper model, and the voice is an
+  installed one for that language.
+- **`--region`** picks the regional voice (`MX` Mexico, `ES` Spain).
+- **`--voice-name`** picks one voice by name, for when language and region
+  aren't enough (HAL and Patrick Stewart are both US English).
+
+Independence finds voices by reading each `local-data/piper/*/*.onnx.json`,
+so a voice you download later works too. If several match, it asks instead
+of guessing: `Which voice? … Choose one with --region ES or --region MX`.
+See what is installed, and the options that choose each voice:
+
+```bash
+cargo run -- --voices
+```
+
+Add `--check` to see what voice mode would use (voice, persona, Whisper
+model and language) without starting it:
+
+```bash
+cargo run -- --voice --language es --region MX --check
+```
+
+Speaking English sometimes? `--language es` makes Whisper expect Spanish, and
+English may be written as Spanish. For a mixed session, keep the voice and
+let Whisper detect each recording:
+
+```bash
+cargo run -- --voice --language es --region MX --whisper-language auto
 ```
 
 ### Raspberry Pi (Hailo)
