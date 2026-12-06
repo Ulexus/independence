@@ -11,7 +11,11 @@ use thiserror::Error;
 
 use crate::{
     dictation::{WhisperLanguage, transcribe::is_english_only_model_name},
-    launch::{HardwareProfile, ModelBackend, VoiceInputMode, VoiceLaunchOptions, VoicePipeline},
+    headset::DetectedHeadset,
+    launch::{
+        HardwareProfile, HeadsetDetection, ModelBackend, VoiceInputMode, VoiceLaunchOptions,
+        VoicePipeline,
+    },
     speak::tts::{DEFAULT_HAL_MODEL, DEFAULT_PIPER_COMMAND, PiperConfig},
     think::{OllamaConfig, ThinkError},
 };
@@ -93,6 +97,40 @@ pub(crate) struct ResolvedVoiceProfile {
     /// Whether voice startup fails when no camera can be listed. The Hailo Pi
     /// is a camera device; the laptop and text-only Pi profile are not.
     pub require_camera: bool,
+    /// Whether to look for a known headset before audio starts.
+    pub headset_detection: HeadsetDetection,
+    /// The headset in use, once one has been applied with `apply_headset`.
+    pub headset: Option<DetectedHeadset>,
+}
+
+/// Which audio directions a detected headset took over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeadsetAudio {
+    pub microphone: bool,
+    pub earphones: bool,
+}
+
+impl ResolvedVoiceProfile {
+    /// Uses a detected headset for each audio direction that was not chosen
+    /// explicitly (`--audio-input`/`--audio-output` or their environment
+    /// variables keep winning), and records the headset so its buttons can be
+    /// added. Returns which directions it took.
+    pub(crate) fn apply_headset(&mut self, headset: DetectedHeadset) -> HeadsetAudio {
+        let device = headset.audio_device_id();
+        let microphone = self.microphone.is_none();
+        let earphones = self.audio_output.is_none();
+        if microphone {
+            self.microphone = Some(device.clone());
+        }
+        if earphones {
+            self.audio_output = Some(device);
+        }
+        self.headset = Some(headset);
+        HeadsetAudio {
+            microphone,
+            earphones,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -314,6 +352,8 @@ fn resolve_with_environment(
         pipeline,
         backend,
         require_camera: defaults.require_camera,
+        headset_detection: options.headset.unwrap_or_default(),
+        headset: None,
     })
 }
 
@@ -348,9 +388,73 @@ mod tests {
         CameraBackendSelection, EnvironmentOverrides, ResolvedVoiceInput, defaults_for,
         resolve_with_environment,
     };
-    use crate::launch::{
-        HardwareProfile, ModelBackend, VoiceInputMode, VoiceLaunchOptions, VoicePipeline,
+    use crate::{
+        headset::DetectedHeadset,
+        launch::{
+            HardwareProfile, HeadsetDetection, ModelBackend, VoiceInputMode, VoiceLaunchOptions,
+            VoicePipeline,
+        },
     };
+
+    #[test]
+    fn a_headset_takes_the_audio_directions_that_were_not_chosen() {
+        let mut resolved = resolve_with_environment(
+            &VoiceLaunchOptions::default(),
+            EnvironmentOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(resolved.headset_detection, HeadsetDetection::Auto);
+        let audio = resolved.apply_headset(DetectedHeadset::earpods_for_test());
+        assert!(audio.microphone && audio.earphones);
+        assert_eq!(
+            resolved.microphone.as_deref(),
+            Some("alsa:plughw:CARD=EarPods,DEV=0")
+        );
+        assert_eq!(
+            resolved.audio_output.as_deref(),
+            Some("alsa:plughw:CARD=EarPods,DEV=0")
+        );
+        assert!(resolved.headset.is_some());
+        // The keyboard/terminal input choice is not replaced; the buttons are
+        // added beside it at startup.
+        assert!(matches!(resolved.input, ResolvedVoiceInput::Terminal));
+    }
+
+    #[test]
+    fn explicit_audio_choices_win_over_a_headset() {
+        let mut resolved = resolve_with_environment(
+            &VoiceLaunchOptions {
+                audio_output: Some("alsa:usb-speaker".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides {
+                microphone: Some("alsa:environment-microphone".into()),
+                ..EnvironmentOverrides::default()
+            },
+        )
+        .unwrap();
+        let audio = resolved.apply_headset(DetectedHeadset::earpods_for_test());
+        assert!(!audio.microphone && !audio.earphones);
+        assert_eq!(
+            resolved.microphone.as_deref(),
+            Some("alsa:environment-microphone")
+        );
+        assert_eq!(resolved.audio_output.as_deref(), Some("alsa:usb-speaker"));
+    }
+
+    #[test]
+    fn headset_detection_follows_the_option() {
+        let resolved = resolve_with_environment(
+            &VoiceLaunchOptions {
+                headset: Some(HeadsetDetection::Off),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(resolved.headset_detection, HeadsetDetection::Off);
+        assert!(resolved.headset.is_none());
+    }
 
     #[test]
     fn pi_defaults_select_hardware_and_text_model_without_claiming_capabilities() {

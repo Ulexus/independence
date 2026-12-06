@@ -222,6 +222,13 @@ voice, has a config Piper 1.8 cannot read.)
   question in English and practise the next in Spanish. A single recording
   that mixes both languages may still come out garbled.
 
+## Headsets
+
+A known headset plugged in at startup (so far, Apple's USB-C EarPods)
+becomes the microphone and earphones. Click its middle button to start
+talking, click again to send, and click while it answers to stop it.
+See [headsets](headsets.md).
+
 ## What this does not do (yet)
 
 - **The model is not told to tutor or to answer in Spanish** unless the

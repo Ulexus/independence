@@ -1,9 +1,11 @@
-//! Linux evdev adapter for a keyboard used as a physical button controller.
+//! Linux evdev adapter for a physical button controller: a keyboard, or the
+//! buttons of a known headset (see `crate::headset`).
 //!
 //! It reads Linux key events directly.  It deliberately does not translate a
-//! keyboard layout, assemble text, or touch Crossterm/stdin.  The selected
-//! device is grabbed exclusively while this adapter is active, so the same
-//! keys are not delivered to a local console as ordinary keyboard input.
+//! keyboard layout, assemble text, or touch Crossterm/stdin.  Which key means
+//! what comes from a `ButtonMap`.  The selected device is grabbed exclusively
+//! while this adapter is active, so the same keys are not delivered to a local
+//! console or the desktop as ordinary input.
 
 use std::{
     collections::BTreeMap,
@@ -25,7 +27,6 @@ use tokio::sync::mpsc::Sender;
 
 use super::controls::{VoiceControlEvent, VoiceInputEvent, VoiceInputSource};
 
-const SOURCE_NAME: &str = "Linux button keyboard";
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -51,6 +52,83 @@ impl ButtonCapabilities {
 
     fn supports_controller(self) -> bool {
         self.enter && self.photo && self.cancel
+    }
+}
+
+/// How a device's talk key records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalkMode {
+    /// Hold to record, release to send (ENTER on a keyboard).
+    Hold,
+    /// Click to start, click again to send; a click while Independence is
+    /// answering stops it. For headsets whose microphone is silent while a
+    /// button is held (Apple's wired remotes share the microphone wire).
+    Click,
+}
+
+/// Which Linux key means which control on one button device.  Only `talk` is
+/// required; a device without a photo or cancel key leaves those to another
+/// source (the terminal, for a headset).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ButtonMap {
+    /// Shown in "button input lost/recovered" messages.
+    pub name: &'static str,
+    pub talk: KeyCode,
+    pub talk_mode: TalkMode,
+    pub photo: Option<KeyCode>,
+    pub cancel: Option<KeyCode>,
+    pub volume_up: Option<KeyCode>,
+    pub volume_down: Option<KeyCode>,
+}
+
+impl ButtonMap {
+    /// A keyboard used as the button controller (the Pi setup): ENTER to
+    /// talk, P for a photo, Escape to cancel.
+    pub const KEYBOARD: Self = Self {
+        name: "Linux button keyboard",
+        talk: KeyCode::KEY_ENTER,
+        talk_mode: TalkMode::Hold,
+        photo: Some(KeyCode::KEY_P),
+        cancel: Some(KeyCode::KEY_ESC),
+        volume_up: None,
+        volume_down: None,
+    };
+
+    fn keys(&self) -> impl Iterator<Item = KeyCode> {
+        [
+            Some(self.talk),
+            self.photo,
+            self.cancel,
+            self.volume_up,
+            self.volume_down,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Maps raw Linux evdev key values.  Values are specified by Linux input:
+    /// press is `1`, release is `0`, and autorepeat is `2`.  Autorepeat is
+    /// intentionally ignored so a held key cannot duplicate a talk, photo, or
+    /// volume action.
+    pub(crate) fn classify(&self, code: KeyCode, value: i32) -> Option<VoiceControlEvent> {
+        match (value, self.talk_mode) {
+            (1, TalkMode::Hold) if code == self.talk => Some(VoiceControlEvent::TalkPressed),
+            (0, TalkMode::Hold) if code == self.talk => Some(VoiceControlEvent::TalkReleased),
+            // A click acts on the press; its release means nothing.
+            (1, TalkMode::Click) if code == self.talk => Some(VoiceControlEvent::TalkClicked),
+            (_, TalkMode::Click) if code == self.talk => None,
+            (value, _) => self.classify_other(code, value),
+        }
+    }
+
+    fn classify_other(&self, code: KeyCode, value: i32) -> Option<VoiceControlEvent> {
+        match value {
+            1 if Some(code) == self.photo => Some(VoiceControlEvent::PhotoPressed),
+            1 if Some(code) == self.cancel => Some(VoiceControlEvent::Cancel),
+            1 if Some(code) == self.volume_up => Some(VoiceControlEvent::VolumeUp),
+            1 if Some(code) == self.volume_down => Some(VoiceControlEvent::VolumeDown),
+            _ => None,
+        }
     }
 }
 
@@ -147,19 +225,6 @@ fn canonical_or_self(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Maps raw Linux evdev key values.  Values are specified by Linux input:
-/// press is `1`, release is `0`, and autorepeat is `2`.  Autorepeat is
-/// intentionally ignored so a held key cannot duplicate a talk/photo action.
-pub(crate) fn classify_button_key(code: KeyCode, value: i32) -> Option<VoiceControlEvent> {
-    match (code, value) {
-        (KeyCode::KEY_ENTER, 1) => Some(VoiceControlEvent::TalkPressed),
-        (KeyCode::KEY_ENTER, 0) => Some(VoiceControlEvent::TalkReleased),
-        (KeyCode::KEY_P, 1) => Some(VoiceControlEvent::PhotoPressed),
-        (KeyCode::KEY_ESC, 1) => Some(VoiceControlEvent::Cancel),
-        _ => None,
-    }
-}
-
 /// Owns one selected evdev device and its reader thread.
 pub struct EvdevButtonInputSource {
     stop: Arc<AtomicBool>,
@@ -167,16 +232,26 @@ pub struct EvdevButtonInputSource {
 }
 
 impl EvdevButtonInputSource {
-    /// Opens and exclusively grabs the exact requested node before starting
-    /// the worker.  This makes an incorrect path or permission problem a
-    /// startup error; the application never falls back to terminal controls.
+    /// Opens and exclusively grabs the exact requested keyboard node before
+    /// starting the worker.  This makes an incorrect path or permission
+    /// problem a startup error; the application never falls back to terminal
+    /// controls.
     pub fn open(path: PathBuf, sender: Sender<VoiceInputEvent>) -> Result<Self, InputDeviceError> {
-        let device = open_grabbed(&path)?;
+        Self::open_with_map(path, ButtonMap::KEYBOARD, sender)
+    }
+
+    /// The same, for a device whose keys are described by `map`.
+    pub fn open_with_map(
+        path: PathBuf,
+        map: ButtonMap,
+        sender: Sender<VoiceInputEvent>,
+    ) -> Result<Self, InputDeviceError> {
+        let device = open_grabbed(&path, &map)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let thread = thread::Builder::new()
             .name("independence-evdev-buttons".to_owned())
-            .spawn(move || run_reader(path, device, sender, worker_stop))
+            .spawn(move || run_reader(path, map, device, sender, worker_stop))
             .map_err(InputDeviceError::Spawn)?;
         Ok(Self {
             stop,
@@ -200,18 +275,12 @@ impl Drop for EvdevButtonInputSource {
     }
 }
 
-fn open_grabbed(path: &Path) -> Result<RawDevice, InputDeviceError> {
+fn open_grabbed(path: &Path, map: &ButtonMap) -> Result<RawDevice, InputDeviceError> {
     let mut device = RawDevice::open(path).map_err(|source| InputDeviceError::Open {
         path: path.to_owned(),
         source,
     })?;
-    let controls = ButtonCapabilities::from_device(&device);
-    if !controls.supports_controller() {
-        return Err(InputDeviceError::UnsupportedControls {
-            path: path.to_owned(),
-            controls,
-        });
-    }
+    check_keys(&device, path, map)?;
     set_nonblocking(&device).map_err(|source| InputDeviceError::Configure {
         path: path.to_owned(),
         source,
@@ -221,6 +290,28 @@ fn open_grabbed(path: &Path) -> Result<RawDevice, InputDeviceError> {
         source,
     })?;
     Ok(device)
+}
+
+/// Refuses a device that cannot report every key its map uses.  The keyboard
+/// keeps its original, more specific error.
+fn check_keys(device: &RawDevice, path: &Path, map: &ButtonMap) -> Result<(), InputDeviceError> {
+    let supported = device.supported_keys();
+    if map
+        .keys()
+        .all(|key| supported.is_some_and(|keys| keys.contains(key)))
+    {
+        return Ok(());
+    }
+    if *map == ButtonMap::KEYBOARD {
+        return Err(InputDeviceError::UnsupportedControls {
+            path: path.to_owned(),
+            controls: ButtonCapabilities::from_device(device),
+        });
+    }
+    Err(InputDeviceError::MissingKeys {
+        path: path.to_owned(),
+        device: map.name,
+    })
 }
 
 fn set_nonblocking(device: &RawDevice) -> io::Result<()> {
@@ -234,12 +325,13 @@ fn set_nonblocking(device: &RawDevice) -> io::Result<()> {
 
 fn run_reader(
     path: PathBuf,
+    map: ButtonMap,
     mut device: RawDevice,
     sender: Sender<VoiceInputEvent>,
     stop: Arc<AtomicBool>,
 ) {
     loop {
-        match read_until_lost(&mut device, &sender, &stop) {
+        match read_until_lost(&mut device, &map, &sender, &stop) {
             Ok(()) if stop.load(Ordering::Acquire) => {
                 let _ = device.ungrab();
                 return;
@@ -249,7 +341,7 @@ fn run_reader(
                 let _ = device.ungrab();
                 if sender
                     .blocking_send(VoiceInputEvent::SourceLost {
-                        source: SOURCE_NAME,
+                        source: map.name,
                         message,
                     })
                     .is_err()
@@ -261,12 +353,10 @@ fn run_reader(
 
         while !stop.load(Ordering::Acquire) {
             thread::sleep(RETRY_INTERVAL);
-            if let Ok(next) = open_grabbed(&path) {
+            if let Ok(next) = open_grabbed(&path, &map) {
                 device = next;
                 if sender
-                    .blocking_send(VoiceInputEvent::SourceRecovered {
-                        source: SOURCE_NAME,
-                    })
+                    .blocking_send(VoiceInputEvent::SourceRecovered { source: map.name })
                     .is_err()
                 {
                     return;
@@ -284,6 +374,7 @@ fn run_reader(
 
 fn read_until_lost(
     device: &mut RawDevice,
+    map: &ButtonMap,
     sender: &Sender<VoiceInputEvent>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
@@ -304,7 +395,7 @@ fn read_until_lost(
                             return Err("event synchronization was lost".into());
                         }
                         EventSummary::Key(_, code, value) => {
-                            if let Some(control) = classify_button_key(code, value)
+                            if let Some(control) = map.classify(code, value)
                                 && sender
                                     .blocking_send(VoiceInputEvent::Control(control))
                                     .is_err()
@@ -321,7 +412,7 @@ fn read_until_lost(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(IDLE_POLL_INTERVAL);
             }
-            Err(error) => return Err(format!("could not read {SOURCE_NAME}: {error}")),
+            Err(error) => return Err(format!("could not read {}: {error}", map.name)),
         }
     }
     Ok(())
@@ -365,6 +456,8 @@ pub enum InputDeviceError {
         path: PathBuf,
         controls: ButtonCapabilities,
     },
+    #[error("input device {} does not report every key the {device} use", path.display())]
+    MissingKeys { path: PathBuf, device: &'static str },
     #[error("could not start the input-device worker: {0}")]
     Spawn(#[source] io::Error),
 }
@@ -375,7 +468,11 @@ mod tests {
 
     use crate::listen::controls::VoiceControlEvent;
 
-    use super::classify_button_key;
+    use super::{ButtonMap, TalkMode};
+
+    fn classify_button_key(code: KeyCode, value: i32) -> Option<VoiceControlEvent> {
+        ButtonMap::KEYBOARD.classify(code, value)
+    }
 
     #[test]
     fn maps_only_press_and_release_events_for_the_four_controls() {
@@ -402,5 +499,64 @@ mod tests {
         assert_eq!(classify_button_key(KeyCode::KEY_ENTER, 2), None);
         assert_eq!(classify_button_key(KeyCode::KEY_P, 0), None);
         assert_eq!(classify_button_key(KeyCode::KEY_A, 1), None);
+    }
+
+    #[test]
+    fn the_keyboard_has_no_volume_keys() {
+        assert_eq!(classify_button_key(KeyCode::KEY_VOLUMEUP, 1), None);
+        assert_eq!(classify_button_key(KeyCode::KEY_VOLUMEDOWN, 1), None);
+    }
+
+    #[test]
+    fn a_headset_map_turns_its_keys_into_talk_and_volume() {
+        let map = ButtonMap {
+            name: "test headset buttons",
+            talk: KeyCode::KEY_PLAYPAUSE,
+            talk_mode: TalkMode::Hold,
+            photo: None,
+            cancel: None,
+            volume_up: Some(KeyCode::KEY_VOLUMEUP),
+            volume_down: Some(KeyCode::KEY_VOLUMEDOWN),
+        };
+        assert_eq!(
+            map.classify(KeyCode::KEY_PLAYPAUSE, 1),
+            Some(VoiceControlEvent::TalkPressed)
+        );
+        assert_eq!(
+            map.classify(KeyCode::KEY_PLAYPAUSE, 0),
+            Some(VoiceControlEvent::TalkReleased)
+        );
+        assert_eq!(
+            map.classify(KeyCode::KEY_VOLUMEUP, 1),
+            Some(VoiceControlEvent::VolumeUp)
+        );
+        assert_eq!(
+            map.classify(KeyCode::KEY_VOLUMEDOWN, 1),
+            Some(VoiceControlEvent::VolumeDown)
+        );
+        // Releases and autorepeat of volume keys do nothing; nor does ENTER,
+        // which this map does not use.
+        assert_eq!(map.classify(KeyCode::KEY_VOLUMEUP, 0), None);
+        assert_eq!(map.classify(KeyCode::KEY_VOLUMEUP, 2), None);
+        assert_eq!(map.classify(KeyCode::KEY_PLAYPAUSE, 2), None);
+        assert_eq!(map.classify(KeyCode::KEY_ENTER, 1), None);
+    }
+
+    #[test]
+    fn a_click_map_reports_one_click_per_press() {
+        let map = ButtonMap {
+            talk_mode: TalkMode::Click,
+            ..crate::headset::APPLE_EARPODS_USB_C.buttons
+        };
+        assert_eq!(
+            map.classify(KeyCode::KEY_PLAYPAUSE, 1),
+            Some(VoiceControlEvent::TalkClicked)
+        );
+        assert_eq!(map.classify(KeyCode::KEY_PLAYPAUSE, 0), None);
+        assert_eq!(map.classify(KeyCode::KEY_PLAYPAUSE, 2), None);
+        assert_eq!(
+            map.classify(KeyCode::KEY_VOLUMEUP, 1),
+            Some(VoiceControlEvent::VolumeUp)
+        );
     }
 }

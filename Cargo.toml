@@ -8,13 +8,15 @@ base64 = "0.23.1"
 cpal = "0.18.2"
 crossterm = "0.29.0"
 evdev = "0.13.2"
+# The same ALSA bindings cpal already uses; for the headset volume control.
+alsa = "0.11.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 nix = { version = "0.29.0", default-features = false, features = ["fs"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "tracing", "wav"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "tracing", "wav", "wav_output"] }
 rtrb = "0.3.6"
 rubato = "5.0.1"
 serde = { version = "1.0.229", features = ["derive"] }

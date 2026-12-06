@@ -70,7 +70,8 @@ pub(crate) async fn run(
     )
     .map_err(AudioToAudioError::PlaybackWorker)?;
     let source_name = resolved.input.label();
-    let mut input: Box<dyn VoiceInputSource> = match resolved.input {
+    let headset_sender = control_sender.clone();
+    let input: Box<dyn VoiceInputSource> = match resolved.input {
         ResolvedVoiceInput::Terminal => Box::new(
             listen::dictation::spawn_terminal_voice_input(control_sender)
                 .map_err(AudioToAudioError::InputAdapter)?,
@@ -80,6 +81,10 @@ pub(crate) async fn run(
                 .map_err(AudioToAudioError::ButtonInput)?,
         ),
     };
+    // A headset's talk button works here too; its volume buttons are not
+    // used in this direct-audio path, so its volume control is not kept.
+    let (mut input, _headset_volume) =
+        crate::headset::add_headset_buttons(input, resolved.headset.as_ref(), headset_sender);
 
     let recorder: Arc<dyn Recorder> =
         Arc::new(CpalRecorder::with_requested_name(resolved.microphone));
@@ -586,6 +591,21 @@ impl AudioToAudioRuntime {
         match event {
             VoiceInputEvent::Control(VoiceControlEvent::TalkPressed) => self.begin().await,
             VoiceInputEvent::Control(VoiceControlEvent::TalkReleased) => self.release(),
+            // Click to start, click to send, click while answering to stop.
+            VoiceInputEvent::Control(VoiceControlEvent::TalkClicked) => match &self.draft {
+                Some(draft) if draft.held && !draft.released => self.release(),
+                Some(_) => {
+                    self.cancel_unfinished("cancel").await;
+                    self.playback.cancel_all("cancel");
+                    true
+                }
+                None if self.turns.active.is_some() || !self.pending_playback.is_empty() => {
+                    self.cancel_unfinished("cancel").await;
+                    self.playback.cancel_all("cancel");
+                    true
+                }
+                None => self.begin().await,
+            },
             VoiceInputEvent::Control(VoiceControlEvent::PhotoPressed) => {
                 speak::warning(
                     "audio_to_audio_photo_ignored",
@@ -598,6 +618,9 @@ impl AudioToAudioRuntime {
                 speak::voice_log("direct-audio draft cancelled");
                 true
             }
+            VoiceInputEvent::Control(
+                VoiceControlEvent::VolumeUp | VoiceControlEvent::VolumeDown,
+            ) => true,
             VoiceInputEvent::Interrupt => {
                 self.cancel_unfinished("interrupt").await;
                 false

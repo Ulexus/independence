@@ -169,7 +169,14 @@ for the listening cue to finish: on the Pi that cost 0.7–2.5 seconds per press
 and cut off the start of what people said. Now "Listening..." and
 "Transcribing..." / "Asking the local model..." are terminal status lines and
 diagnostic events, and Piper speaks
-only accepted answers and fixed error notices. Piper itself is used through
+only accepted answers and fixed error notices. One exception came with
+headsets (Milestone 12): **cancelling plays a short sound**, two quick falling
+notes, so a headset user who clicked to stop an answer hears that it worked.
+It is not Piper: Rodio generates the notes as an in-memory WAV once
+([`src/speak/cue.rs`](src/speak/cue.rs)), and the worker plays it through the
+same queue, device and cancellation as speech. It is queued *after* the
+cancellation it confirms (otherwise that cancellation would drop it), and the
+next press drops it, so it never plays into a new recording. Piper itself is used through
 its own Python library rather than reimplemented in Rust; Rodio provides
 output-device access and WAV decoding/playback. Our code owns queue ordering,
 cancellation identity, and privacy limits.
@@ -206,6 +213,45 @@ end up paired with the wrong voice. Ordering is deliberate: small models pay
 most attention to the start and end of a prompt, so the length rules stay
 last. A persona only *asks* the model to behave a certain way; the token cap
 is still what bounds an answer.
+
+### A headset is a profile too (Milestone 12)
+
+Hardware profiles describe a whole device (the Pi); a **headset profile**
+describes an accessory. [`src/headset.rs`](src/headset.rs) holds a small table:
+how to recognise the headset (its USB vendor and product IDs, which every pair
+of USB-C EarPods shares), what each key does, and which mixer control is its
+volume. At voice startup it reads only Linux's lists of plugged-in devices
+(`/proc/asound`, `/sys/class/input`), then fills in the microphone and speaker
+the person didn't choose explicitly.
+
+The buttons reuse the Pi's evdev button adapter
+([`src/listen/evdev.rs`](src/listen/evdev.rs)), which now takes a `ButtonMap`
+instead of assuming ENTER, P and ESC. Each map also says how its talk key
+records: **hold** (ENTER: hold to record, release to send) or **click**.
+
+The EarPods had to be click. Holding their middle button and talking gave a
+recording that was *silent*: every try failed the "is there any sound?" check,
+while the same microphone heard the room fine when no button was held. Apple's
+wired remotes signal a press by briefly shorting the microphone wire, so a held
+button mutes the mic. Now a click starts recording, the next click sends, and a
+click while Independence is still working on or speaking an answer stops it,
+like ESC. The runtime turns each click into the keyboard's own inputs
+(press, release, or Escape) depending on what is happening, so recording,
+cancelling and turns did not change at all. Two new facts, `VolumeUp` and `VolumeDown`,
+are handled by the voice runtime alone: they step the headset's ALSA volume
+and never reach dictation or the controller. The terminal and the headset run
+side by side (`CombinedInputSource`), so the keyboard still does photo and
+cancel.
+
+Two choices were about trust rather than code. Reading a button device needs
+permission; a udev rule grants it for these EarPods only, instead of the
+`input` group, which would expose every keyboard. And the headset's starting
+volume is restored on exit (`HeadsetVolume`'s `Drop`), so a session leaves
+nothing changed behind it.
+
+The lesson: test the real device end to end. The button test (`evtest`) and
+the microphone test (`arecord`) each passed alone; only using them together
+showed the problem.
 
 This is **not echo cancellation**. Speaker audio can reach a nearby
 microphone; use a selectable headset when that matters. If the output device
