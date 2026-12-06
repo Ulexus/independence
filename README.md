@@ -53,9 +53,35 @@ INDEPENDENCE_PIPER_COMMAND=~/.local/share/independence/piper-venv/bin/piper \
   cargo run -- --voice --input terminal
 ```
 
-Practise another language with `--language` and a regional voice with
-`--region`, e.g. `cargo run -- --voice --language es --region MX`
-(`cargo run -- --voices` lists the installed voices).
+## Everyday commands
+
+| I want to… | Command |
+| --- | --- |
+| Talk to Independence | `cargo run -- --voice` |
+| Type instead | `cargo run` |
+| Practise Spanish (Mexico) | `cargo run -- --voice --language es --region MX --whisper-language auto` |
+| Practise Spanish (Spain) | `cargo run -- --voice --language es --region ES --whisper-language auto` |
+| See which voices I have | `cargo run -- --voices` |
+| See what it would use, without starting | add `--check`, e.g. `cargo run -- --voice --language es --region MX --check` |
+| Ignore a plugged-in headset | add `--headset off` |
+
+The Spanish tutor works out your level from how you answer: say "Hola" to
+start, and "no entiendo" or "what does that mean?" when you're lost.
+`--whisper-language auto` lets you answer in English or Spanish. The tutor is
+a personality file next to the voice
+([how to write one](docs/voice-and-language.md#example-a-spanish-tutor-that-finds-your-level)).
+
+**While it runs:**
+
+- **Keyboard:** hold ENTER and talk, release to send; P takes a photo, ESC
+  cancels.
+- **USB-C EarPods:** click the middle button to talk, click again to send,
+  click during an answer to stop it; + and − change the volume.
+- **Quit:** Ctrl+C.
+
+If Piper is in its own virtual environment (step 2 above), put
+`INDEPENDENCE_PIPER_COMMAND=~/.local/share/independence/piper-venv/bin/piper`
+in front of each voice command.
 
 Other voices, other languages, and voice personalities:
 [voice and language](docs/voice-and-language.md). With USB-C EarPods plugged
