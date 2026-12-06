@@ -50,6 +50,27 @@ pub enum VoiceInputMode {
     Buttons,
 }
 
+/// Whether voice mode looks for a known headset (see `crate::headset`) at
+/// startup. `--headset off` keeps the laptop's own audio and keyboard only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeadsetDetection {
+    #[default]
+    Auto,
+    Off,
+}
+
+impl HeadsetDetection {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Off),
+            _ => Err(format!(
+                "unknown headset setting `{value}`; use `auto` or `off`"
+            )),
+        }
+    }
+}
+
 /// The processing path selected after a completed hold-to-talk recording.
 /// Hardware profiles intentionally do not choose this: a Pi and laptop can
 /// use either pipeline when its required local backend is available.
@@ -160,6 +181,8 @@ pub struct VoiceLaunchOptions {
     pub whisper_model: Option<PathBuf>,
     /// Spoken language, or `auto`. Wins over `INDEPENDENCE_WHISPER_LANGUAGE`.
     pub whisper_language: Option<WhisperLanguage>,
+    /// `--headset auto|off`; absent means `auto`.
+    pub headset: Option<HeadsetDetection>,
 }
 
 /// The top-level action selected from argv.
@@ -260,6 +283,11 @@ fn parse_voice_options(values: &[&str]) -> Result<VoiceLaunchOptions, String> {
                 WhisperLanguage::parse(value)?,
                 "--whisper-language",
             )?,
+            "--headset" => set_once(
+                &mut options.headset,
+                HeadsetDetection::parse(value)?,
+                "--headset",
+            )?,
             "--audio-backend" => {
                 return Err("`--audio-backend` was renamed to `--backend`".into());
             }
@@ -298,8 +326,8 @@ mod tests {
     use std::ffi::OsString;
 
     use super::{
-        HardwareProfile, LaunchCommand, ModelBackend, VoiceInputMode, VoiceLaunchOptions,
-        VoicePipeline, parse_arguments,
+        HardwareProfile, HeadsetDetection, LaunchCommand, ModelBackend, VoiceInputMode,
+        VoiceLaunchOptions, VoicePipeline, parse_arguments,
     };
 
     fn parse(values: &[&str]) -> Result<LaunchCommand, String> {
@@ -334,8 +362,28 @@ mod tests {
                 tts_model: None,
                 whisper_model: None,
                 whisper_language: None,
+                headset: None,
             }))
         );
+    }
+
+    #[test]
+    fn headset_detection_can_be_turned_off() {
+        let headset = |values: &[&str]| match parse(values).unwrap() {
+            LaunchCommand::Voice(options) => options.headset,
+            other => panic!("unexpected command: {other:?}"),
+        };
+        assert_eq!(headset(&["--voice"]), None);
+        assert_eq!(
+            headset(&["--voice", "--headset", "off"]),
+            Some(HeadsetDetection::Off)
+        );
+        assert_eq!(
+            headset(&["--voice", "--headset", "auto"]),
+            Some(HeadsetDetection::Auto)
+        );
+        assert!(parse(&["--voice", "--headset", "earbuds"]).is_err());
+        assert!(parse(&["--voice", "--headset", "off", "--headset", "auto"]).is_err());
     }
 
     #[test]

@@ -116,6 +116,22 @@ and the terminal shows `Voice persona: <file name>`. The persona's text is
 never logged or shown; it goes only into the system message sent to the
 local model. See [voice and language](voice-and-language.md#a-personality-for-a-voice).
 
+## Headsets
+
+When a known headset is detected at voice startup, a `headset` process event
+is logged and the terminal shows `Headset: <model name>, using its …`. When
+its buttons open, `headset_controls` shows how its talk button works. Each
+volume press logs `headset_volume` and shows `Headset volume: <percent>`.
+`headset_buttons_unavailable` (usually the permission rule is missing),
+`headset_volume_unavailable`, and `headset_volume_restore_failed` are
+warnings. Only event names are logged: no device paths, serial numbers, or
+audio. See [headsets](headsets.md).
+
+Cancelling plays a short built-in sound. The speech worker logs `cue_ready`
+instead of `synthesis_started` for it (it never reaches Piper), then the usual
+playback events; `cue_unavailable` means the sound could not be made and
+cancelling stays silent.
+
 ## Timing waterfall
 
 After every voice request that reached the model, Independence prints a

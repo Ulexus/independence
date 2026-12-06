@@ -155,6 +155,12 @@ fn operational_warning_message(event: &str) -> &'static str {
         | "audio_to_audio_input_lost" => {
             "The selected button input is unavailable. Check its connection and permissions, then try again."
         }
+        "headset_buttons_unavailable" => {
+            "The headset's buttons can't be read, so use the keyboard (hold ENTER to talk). To allow the buttons, see docs/headsets.md."
+        }
+        "headset_volume_unavailable" => {
+            "The headset's volume can't be changed from its buttons. Talking still works."
+        }
         "hailo_bridge_unavailable" => {
             "The Hailo bridge is not reachable or not ready, so no questions can be answered. Start it (scripts/run-raspberry-pi-hailo.sh does this for you), then restart Independence."
         }
@@ -294,6 +300,13 @@ pub fn process_status(event: &str, detail: &str) {
 
     if let Some(message) = message {
         status(message);
+    } else if event == "headset" {
+        // The headset's model name and what is used, never a device path.
+        status(&format!("Headset: {detail}"));
+    } else if event == "headset_controls" {
+        status(&format!("Headset: {detail}."));
+    } else if event == "headset_volume" {
+        status(&format!("Headset volume: {detail}"));
     } else if event == "voice_persona" {
         // The persona's file name only, so the owner can see which
         // personality the model was asked to take on.

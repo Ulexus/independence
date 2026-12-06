@@ -1,0 +1,8 @@
+# Independence: let the person logged in at this computer read the buttons of
+# Apple's USB-C EarPods, and nothing else, so voice mode can use them.
+# Install it by hand (see docs/headsets.md); Independence never does.
+#
+# TAG+="uaccess" gives the logged-in person access to matching devices while
+# they are logged in at this computer. It is narrower than joining the
+# `input` group, which would let every program read every keyboard.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="110b", TAG+="uaccess"

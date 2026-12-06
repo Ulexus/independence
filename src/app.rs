@@ -469,7 +469,7 @@ pub async fn run_voice_with_output(audio_output_id: Option<String>) -> Result<()
 /// button source.  Both sources send the same `VoiceControlEvent` values into
 /// one `VoiceRuntime`; neither gets a special controller path.
 pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), AppError> {
-    let resolved = profile::resolve_voice_profile(&options).map_err(AppError::Profile)?;
+    let mut resolved = profile::resolve_voice_profile(&options).map_err(AppError::Profile)?;
 
     // Profile resolution reads only command-line/environment configuration.
     // Ephemeral Mode begins immediately at launch in every input mode; the
@@ -479,6 +479,8 @@ pub async fn run_voice_with_options(options: VoiceLaunchOptions) -> Result<(), A
     let mut security = SecurityManager::new();
     announce_security_lifecycle(&security);
     let session = enter_ephemeral_mode(&mut security)?;
+    // Reads only what Linux lists about plugged-in devices; nothing is opened.
+    crate::headset::use_detected_headset(&mut resolved);
 
     let result = async {
         match (resolved.pipeline, resolved.backend) {
@@ -677,7 +679,8 @@ async fn run_transcribe_and_speak(
     )
     .map_err(AppError::Speech)?;
     let source_name = resolved.input.label();
-    let mut input: Box<dyn VoiceInputSource> = match resolved.input {
+    let headset_sender = control_sender.clone();
+    let input: Box<dyn VoiceInputSource> = match resolved.input {
         ResolvedVoiceInput::Terminal => Box::new(
             listen::dictation::spawn_terminal_voice_input(control_sender)
                 .map_err(AppError::InputAdapter)?,
@@ -686,6 +689,8 @@ async fn run_transcribe_and_speak(
             EvdevButtonInputSource::open(path, control_sender).map_err(AppError::ButtonInput)?,
         ),
     };
+    let (mut input, headset_volume) =
+        crate::headset::add_headset_buttons(input, resolved.headset.as_ref(), headset_sender);
     speak::process("voice_input_source", source_name);
     if let Some(profile) = resolved.profile {
         speak::process("hardware_profile", profile.label());
@@ -745,6 +750,7 @@ async fn run_transcribe_and_speak(
     );
     // Voice answers arrive and are spoken sentence by sentence.
     runtime.turns.stream_answers = true;
+    runtime.headset_volume = headset_volume;
     // Everything above is set up; the next press is heard.
     speak::voice_ready();
 
@@ -1277,6 +1283,9 @@ struct VoiceRuntime {
     /// Set when something that must work has failed (Piper). The voice loop
     /// stops and voice mode returns this error instead of carrying on mute.
     fatal_error: Option<AppError>,
+    /// The headset's volume, when its buttons are in use. Dropping it (when
+    /// voice mode ends, however it ends) restores the starting level.
+    headset_volume: Option<crate::headset::HeadsetVolume>,
 }
 
 struct VoiceDraft {
@@ -1390,6 +1399,7 @@ impl VoiceRuntime {
             pending_answer_speech: HashMap::new(),
             next_draft_id: 1,
             fatal_error: None,
+            headset_volume: None,
         }
     }
 
@@ -1442,8 +1452,18 @@ impl VoiceRuntime {
                 let input = match control {
                     VoiceControlEvent::TalkPressed => DictationInput::HoldStart,
                     VoiceControlEvent::TalkReleased => DictationInput::HoldEnd,
+                    VoiceControlEvent::TalkClicked => self.input_for_talk_click(),
                     VoiceControlEvent::PhotoPressed => DictationInput::Photo,
                     VoiceControlEvent::Cancel => DictationInput::Escape,
+                    // Volume never reaches dictation or the controller.
+                    VoiceControlEvent::VolumeUp => {
+                        self.change_headset_volume(crate::headset::VolumeDirection::Up);
+                        return true;
+                    }
+                    VoiceControlEvent::VolumeDown => {
+                        self.change_headset_volume(crate::headset::VolumeDirection::Down);
+                        return true;
+                    }
                 };
                 self.handle_dictation_event(DictationEvent::Input(input))
                     .await
@@ -1467,6 +1487,42 @@ impl VoiceRuntime {
                 );
                 true
             }
+        }
+    }
+
+    /// What a click of a click-to-talk button means right now:
+    ///
+    /// - recording → send it (like releasing ENTER);
+    /// - transcribing, asking the model, or speaking the answer → stop, like
+    ///   Escape; the next click then starts a new question;
+    /// - otherwise → start recording (like pressing ENTER).
+    ///
+    /// It maps onto the existing inputs, so recording, cancellation, and
+    /// turn ownership are exactly the keyboard's.
+    fn input_for_talk_click(&self) -> DictationInput {
+        match &self.draft {
+            Some(draft) if draft.held && !draft.released => DictationInput::HoldEnd,
+            Some(_) => DictationInput::Escape,
+            None if self.controller.has_active_turn() || !self.pending_answer_speech.is_empty() => {
+                DictationInput::Escape
+            }
+            None => DictationInput::HoldStart,
+        }
+    }
+
+    /// A headset's + or − button: one step of the headset's own volume,
+    /// shown on screen. It never touches the recording or the turn.
+    fn change_headset_volume(&mut self, direction: crate::headset::VolumeDirection) {
+        match self
+            .headset_volume
+            .as_mut()
+            .map(|volume| volume.step(direction))
+        {
+            Some(Ok(percent)) => speak::process("headset_volume", format!("{percent}%")),
+            Some(Err(_)) | None => speak::warning(
+                "headset_volume_unavailable",
+                "the headset volume could not be changed",
+            ),
         }
     }
 
@@ -1533,6 +1589,10 @@ impl VoiceRuntime {
                     return false;
                 }
                 speak::voice_log("draft cancelled");
+                // The one status with a sound, so a headset user hears that
+                // the click worked. Queued after `cancel_all` so that
+                // cancellation does not drop it; a new press does.
+                let _ = self.speech.handle().cue(speak::Cue::Cancelled);
                 None
             }
             DictationEvent::Input(DictationInput::Interrupt | DictationInput::EndOfInput) => {
@@ -3129,6 +3189,58 @@ mod tests {
 
         source.shutdown();
         assert!(source.was_shutdown());
+    }
+
+    #[tokio::test]
+    async fn headset_volume_buttons_never_record_cancel_or_ask() {
+        let server = MockServer::start().await;
+        let mut harness = voice_harness(
+            &server,
+            ["a question asked while changing volume".to_owned()],
+            unused_camera_service(),
+        );
+        // No headset volume control in tests: a press is reported as
+        // unavailable and changes nothing else.
+        for control in [VoiceControlEvent::VolumeUp, VoiceControlEvent::VolumeDown] {
+            assert!(
+                harness
+                    .runtime
+                    .handle_control_event(VoiceInputEvent::Control(control))
+                    .await
+            );
+        }
+        assert_eq!(harness.recorder.starts.load(Ordering::SeqCst), 0);
+        assert!(harness.runtime.draft.is_none());
+        assert!(harness.dictation_events.try_recv().is_err());
+
+        // During a held recording, volume presses leave it running.
+        assert!(
+            harness
+                .runtime
+                .handle_control_event(VoiceInputEvent::Control(VoiceControlEvent::TalkPressed))
+                .await
+        );
+        let recording_id = match harness.next_dictation_event().await {
+            DictationEvent::RecordingStarted { recording_id } => recording_id,
+            event => panic!("expected recording start, got {event:?}"),
+        };
+        assert!(
+            harness
+                .runtime
+                .handle_dictation_event(DictationEvent::RecordingStarted { recording_id })
+                .await
+        );
+        assert!(
+            harness
+                .runtime
+                .handle_control_event(VoiceInputEvent::Control(VoiceControlEvent::VolumeUp))
+                .await
+        );
+        assert_eq!(harness.recorder.cancels.load(Ordering::SeqCst), 0);
+        assert_eq!(harness.recorder.finishes.load(Ordering::SeqCst), 0);
+        assert!(harness.runtime.draft.is_some());
+        assert!(!harness.runtime.controller.has_active_turn());
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -4968,6 +5080,98 @@ mod tests {
                 .await
         );
         assert!(harness.runtime.controller.accepted_history().is_empty());
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_click_starts_then_sends_and_a_click_during_transcription_stops() {
+        let server = MockServer::start().await;
+        let mut harness = voice_harness(
+            &server,
+            ["a clicked question".to_owned()],
+            unused_camera_service(),
+        );
+        let click = VoiceInputEvent::Control(VoiceControlEvent::TalkClicked);
+
+        // First click: recording starts, as if ENTER were pressed.
+        assert!(harness.runtime.handle_control_event(click.clone()).await);
+        let recording_id = match harness.next_dictation_event().await {
+            DictationEvent::RecordingStarted { recording_id } => recording_id,
+            event => panic!("expected recording start, got {event:?}"),
+        };
+        assert!(
+            harness
+                .runtime
+                .handle_dictation_event(DictationEvent::RecordingStarted { recording_id })
+                .await
+        );
+
+        // Second click: the recording is sent, as if ENTER were released.
+        assert!(harness.runtime.handle_control_event(click.clone()).await);
+        assert_eq!(harness.recorder.finishes.load(Ordering::SeqCst), 1);
+        assert!(
+            harness
+                .runtime
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.released)
+        );
+        assert_eq!(
+            harness.runtime.speech.handle().cues_requested(),
+            0,
+            "starting and sending make no sound"
+        );
+
+        // Third click while that question is still being worked on: it stops,
+        // like Escape, and does not start a new recording.
+        assert!(harness.runtime.handle_control_event(click).await);
+        assert!(harness.runtime.draft.is_none());
+        assert_eq!(harness.recorder.starts.load(Ordering::SeqCst), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(
+            harness.runtime.speech.handle().cues_requested(),
+            1,
+            "stopping plays the cancel sound"
+        );
+        assert_eq!(harness.runtime.speech.handle().utterances_requested(), 0);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_click_while_the_model_answers_stops_it_and_the_next_click_starts() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": {"role": "assistant", "content": "answer that should be stopped"},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .mount(&server)
+            .await;
+        let mut harness = voice_harness(
+            &server,
+            ["stop this answer".to_owned()],
+            unused_camera_service(),
+        );
+        harness.submit_next_transcript().await;
+        assert!(harness.runtime.controller.has_active_turn());
+        let starts_before = harness.recorder.starts.load(Ordering::SeqCst);
+
+        let click = VoiceInputEvent::Control(VoiceControlEvent::TalkClicked);
+        assert!(harness.runtime.handle_control_event(click.clone()).await);
+        assert!(!harness.runtime.controller.has_active_turn());
+        assert!(harness.runtime.draft.is_none());
+        assert_eq!(
+            harness.recorder.starts.load(Ordering::SeqCst),
+            starts_before,
+            "stopping an answer does not also start recording"
+        );
+        assert_eq!(harness.runtime.speech.handle().cues_requested(), 1);
+
+        // The next click asks a new question.
+        assert!(harness.runtime.handle_control_event(click).await);
+        assert!(harness.runtime.draft.is_some());
         harness.runtime.shutdown().await;
     }
 

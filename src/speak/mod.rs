@@ -15,12 +15,14 @@ use crate::{
 };
 
 pub mod audio;
+pub mod cue;
 pub mod playback;
 pub mod sentences;
 pub mod tts;
 pub mod worker;
 
 pub use crate::interface::HELP;
+pub use cue::Cue;
 pub use worker::{
     SpeechEvent, SpeechHandle, SpeechOutcome, SpeechOwner, SpeechService, SpeechStartError,
     UtteranceId,

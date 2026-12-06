@@ -93,6 +93,10 @@ struct SpeechRequest {
     owner: SpeechOwner,
     generation: u64,
     text: String,
+    /// A built-in sound (see `cue.rs`) played instead of synthesizing
+    /// `text`, which is then empty. It skips Piper but shares the queue,
+    /// device and cancellation of every utterance.
+    sound: Option<Vec<u8>>,
     interaction: Option<Interaction>,
     enqueued_at: Instant,
     pending_depth_before: usize,
@@ -120,14 +124,41 @@ pub struct SpeechHandle {
     next_utterance_id: Arc<AtomicU64>,
     pending_depth: Arc<AtomicU64>,
     active_work: Arc<AtomicU64>,
+    cues_requested: Arc<AtomicU64>,
 }
 
 impl SpeechHandle {
-    /// How many utterances have ever been requested through this handle.
-    /// Tests use it to prove that status changes never reach Piper.
+    /// How many utterances have ever been sent toward Piper through this
+    /// handle (built-in cues are not). Tests use it to prove that status
+    /// changes are never spoken.
     #[cfg(test)]
     pub(crate) fn utterances_requested(&self) -> u64 {
-        self.next_utterance_id.load(Ordering::Relaxed) - 1
+        self.next_utterance_id.load(Ordering::Relaxed)
+            - 1
+            - self.cues_requested.load(Ordering::Relaxed)
+    }
+
+    /// How many built-in cues have been queued (tests only).
+    #[cfg(test)]
+    pub(crate) fn cues_requested(&self) -> u64 {
+        self.cues_requested.load(Ordering::Relaxed)
+    }
+
+    /// Queues a built-in sound after whatever is already queued. Like an
+    /// answer, it is dropped by the next `cancel_all`, so call this *after*
+    /// the cancellation it confirms.
+    pub fn cue(&self, cue: super::cue::Cue) -> Option<UtteranceId> {
+        let Some(sound) = super::cue::wav(cue) else {
+            warn!(target: "speech", event = "cue_unavailable", ?cue, "speech");
+            return None;
+        };
+        self.cues_requested.fetch_add(1, Ordering::Relaxed);
+        self.enqueue(
+            SpeechOwner::System,
+            String::new(),
+            Some(sound.to_vec()),
+            None,
+        )
     }
 
     /// Queues exactly one authorized utterance. The bounded queue protects the
@@ -144,6 +175,16 @@ impl SpeechHandle {
         text: impl Into<String>,
         interaction: Option<Interaction>,
     ) -> Option<UtteranceId> {
+        self.enqueue(owner, text.into(), None, interaction)
+    }
+
+    fn enqueue(
+        &self,
+        owner: SpeechOwner,
+        text: String,
+        sound: Option<Vec<u8>>,
+        interaction: Option<Interaction>,
+    ) -> Option<UtteranceId> {
         let utterance_id = UtteranceId(self.next_utterance_id.fetch_add(1, Ordering::Relaxed));
         let generation = self.generation.load(Ordering::Acquire);
         let pending_depth_before = self.pending_depth.fetch_add(1, Ordering::AcqRel) as usize;
@@ -151,7 +192,8 @@ impl SpeechHandle {
             utterance_id,
             owner,
             generation,
-            text: text.into(),
+            text,
+            sound,
             interaction: interaction.clone(),
             enqueued_at: Instant::now(),
             pending_depth_before,
@@ -299,6 +341,7 @@ impl SpeechService {
             next_utterance_id: Arc::new(AtomicU64::new(1)),
             pending_depth: Arc::new(AtomicU64::new(0)),
             active_work: Arc::new(AtomicU64::new(0)),
+            cues_requested: Arc::new(AtomicU64::new(0)),
         };
         let worker_metrics = WorkerQueueMetrics {
             pending_depth: handle.pending_depth.clone(),
@@ -372,6 +415,7 @@ impl SpeechService {
             next_utterance_id: Arc::new(AtomicU64::new(1)),
             pending_depth: Arc::new(AtomicU64::new(0)),
             active_work: Arc::new(AtomicU64::new(0)),
+            cues_requested: Arc::new(AtomicU64::new(0)),
         };
         let worker = thread::spawn(move || {
             while let Ok(command) = receiver.recv() {
@@ -604,6 +648,17 @@ where
             queue_metrics.active_work.as_ref(),
         );
         return None;
+    }
+
+    if let Some(sound) = request.sound.clone() {
+        // A built-in cue is already audio; there is nothing for Piper to do.
+        info!(
+            target: "speech",
+            event = "cue_ready",
+            utterance_id = request.utterance_id.value(),
+            "speech"
+        );
+        return Some((request, sound));
     }
 
     let synthesis = request
@@ -1063,6 +1118,7 @@ mod tests {
             owner: SpeechOwner::Turn(super::TurnId::new(id)),
             generation,
             text: text.into(),
+            sound: None,
             interaction: None,
             enqueued_at: Instant::now(),
             pending_depth_before: 0,
@@ -1110,6 +1166,64 @@ mod tests {
         assert_eq!(played.lock().unwrap().as_slice(), &[1, 2]);
         assert_eq!(first.outcome, SpeechOutcome::Played);
         assert_eq!(second.outcome, SpeechOutcome::Played);
+    }
+
+    #[tokio::test]
+    async fn a_cue_is_played_after_earlier_speech_without_piper() {
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let (event_sender, mut event_receiver) = tokio_mpsc::channel(4);
+        let generation = Arc::new(AtomicU64::new(1));
+        let synth_calls = Arc::new(Mutex::new(Vec::new()));
+        let played = Arc::new(Mutex::new(Vec::new()));
+        let worker_synth_calls = synth_calls.clone();
+        let worker_played = played.clone();
+        let worker = thread::spawn(move || {
+            worker_loop(
+                receiver,
+                event_sender,
+                FakeSynthesizer {
+                    calls: worker_synth_calls,
+                    results: VecDeque::new(),
+                },
+                FakePlayback {
+                    played: worker_played,
+                },
+                generation,
+            );
+        });
+        let mut cue = request(2, 1, "");
+        cue.owner = SpeechOwner::System;
+        cue.sound = Some(b"cue audio".to_vec());
+        sender
+            .send(SpeechCommand::Speak(request(1, 1, "an answer")))
+            .unwrap();
+        sender.send(SpeechCommand::Speak(cue)).unwrap();
+        sender.send(SpeechCommand::Shutdown).unwrap();
+
+        let answer = event_receiver.recv().await.unwrap();
+        let cue = event_receiver.recv().await.unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(
+            (answer.outcome, cue.outcome),
+            (SpeechOutcome::Played, SpeechOutcome::Played)
+        );
+        assert_eq!(played.lock().unwrap().as_slice(), &[1, 2], "in queue order");
+        assert_eq!(
+            synth_calls.lock().unwrap().as_slice(),
+            &[1],
+            "only the answer went to Piper"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cue_is_counted_as_a_cue_not_as_speech() {
+        let speech = super::SpeechService::test_stub();
+        let handle = speech.handle();
+        let cue = handle.cue(crate::speak::Cue::Cancelled);
+        assert!(cue.is_some());
+        assert_eq!(handle.cues_requested(), 1);
+        assert_eq!(handle.utterances_requested(), 0, "a cue is not speech");
     }
 
     #[tokio::test]

@@ -3,6 +3,17 @@
 What each milestone changed, newest first, as it appeared in the README at the
 time. Full specs are the `MILESTONE_*.md` files in this folder.
 
+Milestone 12 adds headset profiles. Plug Apple's USB-C EarPods in before
+starting voice mode and Independence uses their microphone and earphones with
+no flags. Click the middle button to start talking, click again to send, and
+click while it answers to stop it, with a short sound to say it cancelled
+(holding it doesn't work: these EarPods mute their microphone while a button
+is held). The cancel sound plays for ESC on the keyboard too. + and − change the earphones' volume
+(put back where it was on exit). The keyboard still works
+for photos and cancelling. Reading the buttons needs a one-time permission
+rule that covers only these EarPods. `--headset off` skips it. See
+[the milestone](MILESTONE_12_HEADSET_PROFILE.md) and [headsets](../headsets.md).
+
 Milestone 11 lets a voice bring a personality. Put a short text file next to
 a Piper voice, with `.persona.txt` in place of `.onnx`, and choosing that
 voice also adds the text to the model's instructions, between the teacher

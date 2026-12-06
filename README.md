@@ -54,7 +54,8 @@ INDEPENDENCE_PIPER_COMMAND=~/.local/share/independence/piper-venv/bin/piper \
 ```
 
 Other voices, other languages, and voice personalities:
-[voice and language](docs/voice-and-language.md).
+[voice and language](docs/voice-and-language.md). With USB-C EarPods plugged
+in, voice mode uses their microphone and buttons: [headsets](docs/headsets.md).
 
 ## Raspberry Pi
 
