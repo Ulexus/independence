@@ -116,6 +116,13 @@ and the terminal shows `Voice persona: <file name>`. The persona's text is
 never logged or shown; it goes only into the system message sent to the
 local model. See [voice and language](voice-and-language.md#a-personality-for-a-voice).
 
+## Choosing a voice
+
+When `--language`, `--region` or `--voice-name` chose the voice, a
+`voice_chosen` process event is logged and the terminal shows `Voice: <name>
+(<language>, <region>), Whisper listening for <code>`. Only the voice's file
+name and language codes appear; the persona's text never does.
+
 ## Headsets
 
 When a known headset is detected at voice startup, a `headset` process event

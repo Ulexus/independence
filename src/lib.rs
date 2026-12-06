@@ -13,4 +13,5 @@ pub mod see;
 pub mod speak;
 pub mod telemetry;
 pub mod think;
+pub mod voices;
 pub mod waterfall;

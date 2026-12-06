@@ -3,6 +3,18 @@
 What each milestone changed, newest first, as it appeared in the README at the
 time. Full specs are the `MILESTONE_*.md` files in this folder.
 
+Milestone 13 lets you choose voice mode by language and region instead of
+file paths. `--language es --region MX` practises Mexican Spanish: Whisper
+expects Spanish (with its multilingual model) and the Mexican voice, with its
+tutor persona, speaks. Independence finds voices by the language written in
+their own settings files, so a newly downloaded voice works too. When several
+match, it asks ("Which voice? … --region ES or --region MX") instead of
+guessing, the same answer a future spoken "Spain or Mexico?" will use.
+`--voices` lists what is installed, and `--check` shows what voice mode
+would use without starting it.
+See [the milestone](MILESTONE_13_LANGUAGE_AND_REGION.md) and
+[voice and language](../voice-and-language.md#laptop).
+
 Milestone 12 adds headset profiles. Plug Apple's USB-C EarPods in before
 starting voice mode and Independence uses their microphone and earphones with
 no flags. Click the middle button to start talking, click again to send, and

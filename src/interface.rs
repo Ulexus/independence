@@ -307,6 +307,9 @@ pub fn process_status(event: &str, detail: &str) {
         status(&format!("Headset: {detail}."));
     } else if event == "headset_volume" {
         status(&format!("Headset volume: {detail}"));
+    } else if event == "voice_chosen" {
+        // The installed voice `--language`/`--region`/`--voice-name` chose.
+        status(&format!("Voice: {detail}"));
     } else if event == "voice_persona" {
         // The persona's file name only, so the owner can see which
         // personality the model was asked to take on.
@@ -386,6 +389,44 @@ pub fn audio_inputs(devices: &[(String, String, bool)]) {
         for (id, name, is_default) in devices {
             let marker = if *is_default { " (default)" } else { "" };
             write_text(writer, &format!("- {name}{marker}\n  ID: {id}"))?;
+        }
+        Ok(())
+    });
+    clear_status();
+}
+
+/// `--voice --check`: one line per setting, marked found (✓) or missing (✗).
+pub fn voice_check(lines: &[(bool, String)]) {
+    write_terminal(|writer| {
+        write_text(writer, "Voice mode would use:")?;
+        for (found, line) in lines {
+            let mark = if *found { "✓" } else { "✗" };
+            write_text(writer, &format!("  {mark} {line}"))?;
+        }
+        Ok(())
+    });
+    clear_status();
+}
+
+/// `--voices`: name, what it speaks, whether it has a persona, and the
+/// options that choose it.
+pub fn voices(directory: &str, voices: &[(String, String, bool, String)]) {
+    write_terminal(|writer| {
+        if voices.is_empty() {
+            return write_text(
+                writer,
+                &format!(
+                    "No voices installed in {directory}. See docs/voice-and-language.md to download one."
+                ),
+            );
+        }
+        write_text(writer, &format!("Installed voices ({directory}):"))?;
+        for (name, speaks, persona, options) in voices {
+            let persona = if *persona { ", with a persona" } else { "" };
+            write_text(
+                writer,
+                &format!("- {name}: {speaks}{persona}\n  choose with: {options}"),
+            )?;
         }
         Ok(())
     });

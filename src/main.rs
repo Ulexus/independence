@@ -14,7 +14,7 @@ async fn main() {
             independence::app::run_dictation(audio_input).await
         }
         Ok(independence::launch::LaunchCommand::Voice(options)) => {
-            independence::app::run_voice_with_options(options).await
+            independence::app::run_voice_with_options(*options).await
         }
         Ok(independence::launch::LaunchCommand::ListAudioOutputs) => {
             independence::app::list_audio_outputs()
@@ -24,6 +24,10 @@ async fn main() {
         }
         Ok(independence::launch::LaunchCommand::ListInputDevices) => {
             independence::app::list_input_devices()
+        }
+        Ok(independence::launch::LaunchCommand::ListVoices) => {
+            independence::app::list_voices();
+            Ok(())
         }
         Ok(independence::launch::LaunchCommand::SpeakTest { audio_output }) => {
             independence::app::run_speech_test(audio_output).await
@@ -46,7 +50,7 @@ async fn main() {
 
 fn usage_and_exit(detail: &str) -> ! {
     let usage = format!(
-        "{detail}. usage: cargo run -- [--dictate [--audio-input <exact device id>]|--voice [--profile raspberry-pi|raspberry-pi-hailo] [--input terminal|buttons] [--input-device <stable /dev/input path>] [--audio-input <exact device id>] [--audio-output <exact device id>] [--model <model>] [--backend ollama|hailo-vlm|fixture] [--pipeline transcribe-and-speak|audio-to-audio] [--tts-model <piper .onnx>] [--whisper-model <ggml .bin>] [--whisper-language en|es|...|auto]|--audio-devices|--audio-input-devices|--input-devices|--speak-test [--audio-output <exact device id>]"
+        "{detail}. usage: cargo run -- [--dictate [--audio-input <exact device id>]|--voice [--profile raspberry-pi|raspberry-pi-hailo] [--input terminal|buttons] [--input-device <stable /dev/input path>] [--audio-input <exact device id>] [--audio-output <exact device id>] [--model <model>] [--backend ollama|hailo-vlm|fixture] [--pipeline transcribe-and-speak|audio-to-audio] [--tts-model <piper .onnx>] [--whisper-model <ggml .bin>] [--whisper-language en|es|...|auto] [--language es] [--region MX] [--voice-name <name>] [--headset auto|off]|--voices|--audio-devices|--audio-input-devices|--input-devices|--speak-test [--audio-output <exact device id>]"
     );
     independence::speak::usage(&usage);
     std::process::exit(2);

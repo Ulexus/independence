@@ -5,7 +5,11 @@
 //! Explicit command-line selection takes precedence over profile defaults;
 //! documented environment variables remain the next override layer.
 
-use std::{env, ffi::OsString, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use thiserror::Error;
 
@@ -18,6 +22,7 @@ use crate::{
     },
     speak::tts::{DEFAULT_HAL_MODEL, DEFAULT_PIPER_COMMAND, PiperConfig},
     think::{OllamaConfig, ThinkError},
+    voices::{self, DEFAULT_VOICES_DIR, InstalledVoice, VoiceChoice, VoiceRequest},
 };
 
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -28,6 +33,9 @@ const PI_TEXT_MODEL: &str = "gemma3:1b";
 /// maps it to the pre-downloaded Hailo Qwen3-VL HEF.
 const HAILO_VLM_MODEL: &str = "qwen3-vl:2b-instruct";
 const DEFAULT_WHISPER_MODEL: &str = "local-data/whisper/ggml-base.en.bin";
+/// Used when `--language` (or a voice chosen by name or region) selects a
+/// language other than English and no Whisper model was given.
+const MULTILINGUAL_WHISPER_MODEL: &str = "local-data/whisper/ggml-base.bin";
 
 /// Camera backends that the one existing camera service can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +109,8 @@ pub(crate) struct ResolvedVoiceProfile {
     pub headset_detection: HeadsetDetection,
     /// The headset in use, once one has been applied with `apply_headset`.
     pub headset: Option<DetectedHeadset>,
+    /// The voice `--language`/`--region`/`--voice-name` chose, if any.
+    pub chosen_voice: Option<InstalledVoice>,
 }
 
 /// Which audio directions a detected headset took over.
@@ -142,6 +152,7 @@ struct EnvironmentOverrides {
     tts_command: Option<OsString>,
     tts_model: Option<PathBuf>,
     tts_config: Option<PathBuf>,
+    voices_dir: Option<PathBuf>,
     backend: Option<String>,
     model: Option<String>,
     ollama_url: Option<String>,
@@ -161,6 +172,7 @@ impl EnvironmentOverrides {
             tts_command: env::var_os("INDEPENDENCE_PIPER_COMMAND"),
             tts_model: env::var_os("INDEPENDENCE_TTS_MODEL").map(PathBuf::from),
             tts_config: env::var_os("INDEPENDENCE_TTS_CONFIG").map(PathBuf::from),
+            voices_dir: env::var_os("INDEPENDENCE_VOICES_DIR").map(PathBuf::from),
             backend: nonempty_var("INDEPENDENCE_BACKEND"),
             model: nonempty_var("INDEPENDENCE_MODEL"),
             ollama_url: nonempty_var("OLLAMA_URL"),
@@ -288,18 +300,44 @@ fn resolve_with_environment(
         None
     };
 
+    let chosen_voice = choose_voice(options, environment.voices_dir.as_deref())?;
+    // The language you speak: `--language`, else the language of a voice
+    // chosen by name or region. Either is a launch choice, so it beats the
+    // environment; `--whisper-language` beats both (e.g. `auto` with a
+    // Spanish voice for a mixed session).
+    let spoken_language = match (&options.language, &chosen_voice) {
+        (Some(language), _) => Some(language.clone()),
+        (None, Some(voice)) => Some(
+            WhisperLanguage::parse(&voice.language)
+                .map_err(ProfileError::InvalidWhisperLanguage)?,
+        ),
+        (None, None) => None,
+    };
+    let whisper_language = match (
+        &options.whisper_language,
+        &spoken_language,
+        &environment.whisper_language,
+    ) {
+        (Some(language), _, _) | (None, Some(language), _) => language.clone(),
+        (None, None, Some(value)) => {
+            WhisperLanguage::parse(value).map_err(ProfileError::InvalidWhisperLanguage)?
+        }
+        (None, None, None) => WhisperLanguage::english(),
+    };
     let whisper_model = options
         .whisper_model
         .clone()
         .or(environment.whisper_model)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_WHISPER_MODEL));
-    let whisper_language = match (&options.whisper_language, &environment.whisper_language) {
-        (Some(language), _) => language.clone(),
-        (None, Some(value)) => {
-            WhisperLanguage::parse(value).map_err(ProfileError::InvalidWhisperLanguage)?
-        }
-        (None, None) => WhisperLanguage::english(),
-    };
+        .unwrap_or_else(|| {
+            // Choosing a language picks a Whisper model that understands it.
+            // `--whisper-language` alone keeps the English default, so an
+            // English-only model is still reported rather than replaced.
+            if spoken_language.is_some() && !whisper_language.is_english() {
+                PathBuf::from(MULTILINGUAL_WHISPER_MODEL)
+            } else {
+                PathBuf::from(DEFAULT_WHISPER_MODEL)
+            }
+        });
     if !whisper_language.is_english() && is_english_only_model_name(&whisper_model) {
         // Caught here, before any model or device starts: whisper.cpp would
         // otherwise quietly transcribe the other language as English.
@@ -310,12 +348,16 @@ fn resolve_with_environment(
     }
     // A voice chosen with --tts-model always uses its own config file, so an
     // environment config left over for another voice cannot be paired with it.
-    let (tts_model, tts_config) = match &options.tts_model {
-        Some(model) => (
+    let (tts_model, tts_config) = match (&options.tts_model, &chosen_voice) {
+        (_, Some(voice)) => (
+            voice.model.clone(),
+            PathBuf::from(format!("{}.json", voice.model.display())),
+        ),
+        (Some(model), None) => (
             model.clone(),
             PathBuf::from(format!("{}.json", model.display())),
         ),
-        None => {
+        (None, None) => {
             let model = environment
                 .tts_model
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_HAL_MODEL));
@@ -354,7 +396,41 @@ fn resolve_with_environment(
         require_camera: defaults.require_camera,
         headset_detection: options.headset.unwrap_or_default(),
         headset: None,
+        chosen_voice,
     })
+}
+
+/// The voice for `--language`/`--region`/`--voice-name`, read from the
+/// installed voices. With `--tts-model`, `--language` only sets what Whisper
+/// listens for; `--region` and `--voice-name` would be a second voice choice.
+fn choose_voice(
+    options: &VoiceLaunchOptions,
+    voices_dir: Option<&Path>,
+) -> Result<Option<InstalledVoice>, ProfileError> {
+    let by_region_or_name = options.region.is_some() || options.voice_name.is_some();
+    if options.tts_model.is_some() {
+        return if by_region_or_name {
+            Err(ProfileError::TwoVoiceChoices)
+        } else {
+            Ok(None)
+        };
+    }
+    if options.language.is_none() && !by_region_or_name {
+        return Ok(None);
+    }
+    let request = VoiceRequest {
+        language: options
+            .language
+            .as_ref()
+            .map(|language| language.code().to_owned()),
+        region: options.region.clone(),
+        name: options.voice_name.clone(),
+    };
+    let directory = voices_dir.unwrap_or(Path::new(DEFAULT_VOICES_DIR));
+    match voices::choose(&request, &voices::installed(directory)) {
+        VoiceChoice::Chosen(voice) => Ok(Some(voice)),
+        unresolved => Err(ProfileError::VoiceChoice(Box::new(unresolved))),
+    }
 }
 
 #[derive(Debug, Error)]
@@ -380,6 +456,12 @@ pub enum ProfileError {
         model.display()
     )]
     EnglishOnlyWhisperModel { language: String, model: PathBuf },
+    /// `--language`/`--region`/`--voice-name` did not single out one voice.
+    /// Kept as data: it is the question to ask ("Spain or Mexico?").
+    #[error("{0}")]
+    VoiceChoice(Box<VoiceChoice>),
+    #[error("--tts-model already chooses a voice file; use it or --region/--voice-name, not both")]
+    TwoVoiceChoices,
 }
 
 #[cfg(test)]
@@ -629,6 +711,191 @@ mod tests {
             assert!(error.contains("English-only"), "{error}");
             assert!(error.contains("ggml-base.bin"), "{error}");
         }
+    }
+
+    /// Resolves with the fake laptop voices (`voices::tests::laptop_voices`).
+    fn resolve_with_voices(
+        options: VoiceLaunchOptions,
+        environment: EnvironmentOverrides,
+    ) -> (
+        tempfile::TempDir,
+        Result<super::ResolvedVoiceProfile, super::ProfileError>,
+    ) {
+        let voices = crate::voices::tests::laptop_voices();
+        let environment = EnvironmentOverrides {
+            voices_dir: Some(voices.path().to_path_buf()),
+            ..environment
+        };
+        let resolved = resolve_with_environment(&options, environment);
+        (voices, resolved)
+    }
+
+    fn language(code: &str) -> Option<crate::dictation::WhisperLanguage> {
+        Some(crate::dictation::WhisperLanguage::parse(code).unwrap())
+    }
+
+    #[test]
+    fn language_and_region_choose_the_voice_and_a_whisper_model_that_understands_it() {
+        let (voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                language: language("es"),
+                region: Some("MX".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides {
+                // A launch choice beats the environment.
+                whisper_language: Some("en".into()),
+                tts_model: Some("from-environment.onnx".into()),
+                tts_config: Some("from-environment.onnx.json".into()),
+                ..EnvironmentOverrides::default()
+            },
+        );
+        let resolved = resolved.unwrap();
+        let model = voices
+            .path()
+            .join("es_MX-claude-high/es_MX-claude-high.onnx");
+        assert_eq!(resolved.piper.model_path(), model);
+        assert_eq!(
+            resolved.piper.config_path(),
+            voices
+                .path()
+                .join("es_MX-claude-high/es_MX-claude-high.onnx.json")
+        );
+        assert_eq!(
+            resolved.voice_persona,
+            voices
+                .path()
+                .join("es_MX-claude-high/es_MX-claude-high.persona.txt")
+        );
+        assert_eq!(resolved.whisper_language.code(), "es");
+        assert_eq!(
+            resolved.whisper_model,
+            std::path::Path::new("local-data/whisper/ggml-base.bin")
+        );
+        assert_eq!(resolved.chosen_voice.unwrap().name(), "es_MX-claude-high");
+    }
+
+    #[test]
+    fn an_ambiguous_language_is_a_question_not_a_guess() {
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                language: language("es"),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides::default(),
+        );
+        let error = resolved.unwrap_err();
+        assert!(matches!(
+            &error,
+            super::ProfileError::VoiceChoice(choice)
+                if matches!(**choice, crate::voices::VoiceChoice::Ask {
+                    detail: crate::voices::Detail::Region,
+                    ..
+                })
+        ));
+        assert!(error.to_string().contains("--region ES or --region MX"));
+    }
+
+    #[test]
+    fn whisper_language_and_model_flags_still_win_over_the_chosen_language() {
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                language: language("es"),
+                region: Some("ES".into()),
+                whisper_language: language("auto"),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides::default(),
+        );
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.whisper_language.code(), "auto");
+        assert_eq!(
+            resolved.whisper_model,
+            std::path::Path::new("local-data/whisper/ggml-base.bin")
+        );
+
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                language: language("es"),
+                region: Some("ES".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides {
+                whisper_model: Some("my/ggml-small.bin".into()),
+                ..EnvironmentOverrides::default()
+            },
+        );
+        assert_eq!(
+            resolved.unwrap().whisper_model,
+            std::path::Path::new("my/ggml-small.bin")
+        );
+    }
+
+    #[test]
+    fn a_voice_name_sets_the_language_from_the_voice() {
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                voice_name: Some("patrick-stewart".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides {
+                whisper_language: Some("es".into()),
+                ..EnvironmentOverrides::default()
+            },
+        );
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.whisper_language.code(), "en");
+        assert_eq!(
+            resolved.whisper_model,
+            std::path::Path::new("local-data/whisper/ggml-base.en.bin")
+        );
+    }
+
+    #[test]
+    fn tts_model_with_a_language_sets_only_whisper_and_with_a_region_is_refused() {
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                language: language("es"),
+                tts_model: Some("my-voice.onnx".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides::default(),
+        );
+        let resolved = resolved.unwrap();
+        assert_eq!(
+            resolved.piper.model_path(),
+            std::path::Path::new("my-voice.onnx")
+        );
+        assert_eq!(resolved.whisper_language.code(), "es");
+        assert!(resolved.chosen_voice.is_none());
+
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions {
+                region: Some("MX".into()),
+                tts_model: Some("my-voice.onnx".into()),
+                ..VoiceLaunchOptions::default()
+            },
+            EnvironmentOverrides::default(),
+        );
+        assert!(matches!(
+            resolved.unwrap_err(),
+            super::ProfileError::TwoVoiceChoices
+        ));
+    }
+
+    #[test]
+    fn without_voice_options_nothing_changes() {
+        let (_voices, resolved) = resolve_with_voices(
+            VoiceLaunchOptions::default(),
+            EnvironmentOverrides::default(),
+        );
+        let resolved = resolved.unwrap();
+        assert!(resolved.chosen_voice.is_none());
+        assert_eq!(
+            resolved.piper.model_path(),
+            std::path::Path::new("local-data/piper/hal/hal.onnx")
+        );
+        assert_eq!(resolved.whisper_language.code(), "en");
     }
 
     #[test]
