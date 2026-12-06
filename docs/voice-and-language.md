@@ -212,10 +212,12 @@ loaded.
 - On the Pi, copy the persona file along with the voice.
 - `local-data/` is not committed, so personalities stay on your machine.
 
-### Example: a Spanish tutor
+### Example: a Spanish tutor that finds your level
 
-A male voice from Spain (`es_ES-davefx-medium`, CC0) with a persona that
-speaks only Spanish and corrects mistakes:
+A voice from Spain (`es_ES-davefx-medium`, CC0) with a tutor that meets you
+as if for the first time, works out your level from how you answer, and
+adjusts: English explanations for a beginner, simple Spanish once you
+answer in Spanish, only Spanish when you are comfortable.
 
 ```bash
 voice=local-data/piper/es_ES-davefx-medium
@@ -225,23 +227,38 @@ curl -fL -o "$voice/es_ES-davefx-medium.onnx" \
 curl -fL -o "$voice/es_ES-davefx-medium.onnx.json" \
   https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json
 cat > "$voice/es_ES-davefx-medium.persona.txt" <<'PERSONA'
-You are a patient, friendly Spanish tutor from Spain. Speak only Spanish: always answer in Spanish, even when the person speaks English, and never switch to English. Use clear, simple, natural Spanish suited to a learner.
-When the person speaks Spanish, first check it for mistakes. If there is one, begin with the corrected sentence (for example: "Se dice: yo soy estudiante."), then reply to what they said. If they seem lost, say it again in simpler Spanish instead of translating. When it helps them practise, end with a short, easy question.
-Responde siempre y solo en español.
+You are a warm, curious Spanish teacher from Spain, meeting this learner for the first time. You do not know their level yet, so find out: greet them in Spanish with one easy question and notice how they answer.
+Match their level and keep adjusting:
+- If they answer in English or seem unsure, treat them as a beginner: say one short Spanish phrase, then what it means in simple English, then ask one very easy question.
+- If they answer in simple Spanish, speak simple Spanish and add English only for new words.
+- If they speak Spanish comfortably, speak only Spanish at a natural pace.
+When they make a mistake, first gently give the correct sentence ("Se dice: ..."), then reply. Teach one new thing at a time and reuse what they already know. If they say "no entiendo", say it more simply, in English if needed. Keep every answer short. Use natural Spanish from Spain.
 PERSONA
 
-cargo run -- --voice --input terminal \
-  --tts-model "$voice/es_ES-davefx-medium.onnx" \
-  --whisper-model local-data/whisper/ggml-base.bin \
-  --whisper-language auto
+cargo run -- --voice --language es --region ES --whisper-language auto
 ```
 
-`auto` lets you ask in English or practise in Spanish. On the laptop's 4B
-model (2026-12-03, four typed questions) it answered only in Spanish, began
-with "Se dice: yo soy estudiante." for "yo es estudiante", but missed "al
-playa". Whisper also tidies what you say toward likely words, so some
-mistakes never reach the tutor. (`es_MX-ald-medium`, the other male Spanish
-voice, has a config Piper 1.8 cannot read.)
+For the Mexican voice, write the same text next to `es_MX-claude-high.onnx`
+with "from Mexico" and, at the end, `Use natural Mexican Spanish ("ustedes",
+everyday Mexican words).`, and start with `--region MX`.
+
+`--whisper-language auto` lets you answer in English or Spanish, so a
+beginner can say "what does that mean?". Independence keeps nothing between
+sessions, so each session the tutor finds your level again.
+
+**What to expect from the laptop's 4B model** (2026-12-06, the persona
+above, three tries per sentence): the level-matching works (short phrases
+with English meanings for "Hola" and "what does that mean?"). Corrections are
+unreliable. It missed "yo es Sam" (*yo soy*) every time, caught "no voy al
+playa" (*a la playa*) two or three times out of three, and missed "me gusta
+los perros" (*me gustan*). It sometimes writes wrong Spanish itself ("¿Cómo
+se llama tú?" for *¿Cómo te llamas?*). `qwen3:8b` wrote more natural Spanish
+but missed the same mistakes in one run. Adding a worked correction example
+to the persona only fixed that exact sentence. Treat it as a speaking
+partner, not a grammar authority. Whisper also tidies what you say toward
+likely words, so some mistakes never reach the tutor. (`es_MX-ald-medium`,
+the other Mexican voice, has a config Piper 1.8 could not read on
+2026-12-03.)
 
 ## Choosing `es` or `auto`
 
