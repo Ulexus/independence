@@ -1,13 +1,13 @@
 # how a computer runs a language model: a worksheet
 
-*Written 2026-12-04 and reorganized 2026-12-05 for my Framework Laptop 16
+*Written 2026-12-04, with additions on 2026-12-05, for my Framework Laptop 16
 (Ryzen 9 7940HS, Radeon 780M). Every "try it" runs on that laptop; the "you
 should see" numbers were measured on it unless a station says otherwise.*
 
 ## how to use this
 
-Work through the stations in order; each takes 5–15 minutes, and **each one
-only uses ideas from the stations before it**. Every station has:
+Work through the stations in order; each takes 5–15 minutes, and each one
+only needs the stations before it. Every station has:
 
 - **the idea**, with an analogy;
 - **words to know**, the vocabulary;
@@ -20,9 +20,9 @@ interrupt a voice session.
 
 > **The analogy used all the way through:** the model is a giant **cookbook**
 > printed in numbers. Memory (RAM) is the **kitchen counter** the cookbook sits
-> on. The CPU and GPU are the **cooks**. Between the counter and the cooks is
-> one **doorway**, and each cook has only a tiny **shelf** of their own. The
-> stations add these pieces one at a time.
+> on. The CPU and GPU are the **cooks**. And there's one strange rule: to
+> write each word of an answer, a cook has to read the *entire* cookbook,
+> every page, once.
 
 ---
 
@@ -30,8 +30,8 @@ interrupt a voice session.
 
 **The idea.** A language model is mostly one huge list of numbers called
 **weights**. Training set those numbers; running the model is multiplying your
-words through them (station 2 shows how). The more weights, the more the model
-"knows", and the bigger the file.
+words through them. The more weights, the more the model "knows", and the
+bigger the file.
 
 To save space, weights are **quantized**: stored with fewer bits each.
 Originally each weight is 16 bits (2 bytes); `Q4_K_M` squeezes most of them
@@ -79,117 +79,7 @@ You should see `parameters 4.4B`, `quantization Q4_K_M`, a "Projector" section
 
 ---
 
-## station 2: tokens, and how the model picks the next word
-
-**The idea.** The model never sees letters. It works in **tokens**: pieces of
-words from a fixed list chosen when it was trained. Yours knows **151,936**
-of them: whole words (" the", " Spanish"), pieces (" un", "believ", "able"),
-punctuation, accented letters, Chinese characters, and a few **special
-tokens**, such as one that means "I'm done answering".
-
-Making one new token happens in three steps:
-
-**1. A token becomes a list of numbers.** Each token is looked up in a table
-and turned into a list of **2,560 numbers** that describe it. This list is
-its **embedding**. Your question becomes a stack of these lists, one per
-token.
-
-**2. The list goes through every page of the cookbook.** The weights are
-organized into **pages** (the real name is **weight matrices**): grids of
-numbers. The model has **36 layers**, each with about 7 pages, so about 250
-pages in all. "Applying a page" to a token means multiply-and-add: every new
-number is a long sum of the token's numbers, each multiplied by a weight.
-
-A tiny made-up example with 2 numbers instead of 2,560:
-
-```
-token's numbers:  [2, 1]
-page:             new first number  = 2×3 + 1×1    = 7
-                  new second number = 2×0 + 1×(−2) = −2
-result:           [7, −2]   ← goes on to the next page
-```
-
-The real thing does this with 2,560 numbers, about 250 times, for every token.
-
-**3. The last list is compared with every token in the vocabulary.** After the
-36 layers, the list describes **what should come next**. One more page, the
-**vocabulary page**, has one row of 2,560 numbers per token: 151,936 rows,
-like a "fingerprint" of each token. The list is compared with every row (the
-same multiply-and-add), which gives each token a **score**. Another tiny
-example with 3 numbers and 3 tokens:
-
-```
-description of the next word:   [1, 0, 2]
-
-" blue"    row [ 1, 0, 1]  → 1×1 + 0×0 + 2×1 =  3   ← highest
-" green"   row [ 0, 1, 0]  → 1×0 + 0×1 + 2×0 =  0
-" banana"  row [−1, 0, 0]  → 1×(−1) + 0 + 0   = −1
-```
-
-Ollama turns the scores into chances and picks one, usually from the top few
-(your model's settings: `top_k 20`, `top_p 0.95`, `temperature 1`). That's why
-the same question can get slightly different answers. The pick is the next
-token, and it goes back in at step 1 to make the one after. If the pick is the
-"done" token, the answer ends.
-
-> **Analogy:** the 36 layers write a **description** of the next word ("a
-> colour, about the sky, starts with a space"). The vocabulary page is a
-> **lineup of 151,936 suspects**; the description is checked against each one,
-> and the best match is chosen.
-
-So here's the cookbook's strange rule: **to make one token, its numbers pass
-through every page of the cookbook.** Keep that in mind; it's what makes
-memory speed matter so much later on.
-
-**Words to know**
-
-| Word | Meaning |
-| --- | --- |
-| token | a word or piece of a word from the model's fixed list, about ¾ of an English word on average |
-| vocabulary | the model's full list of tokens (151,936 for yours) |
-| embedding | the list of numbers (2,560 for yours) that stands for one token |
-| page / weight matrix | a grid of weights; applying it turns one list of numbers into a new one |
-| layer | one step of pages that every token passes through (36 for yours) |
-| vocabulary page | the last page: one row per token, used to score which token comes next |
-| score (logit) | how well a token matches the description of the next word |
-
-**Try it**
-
-```bash
-ollama show -v qwen3-vl:4b-instruct | grep -E "embedding_length|block_count|tokenizer.ggml.scores"
-ollama show qwen3-vl:4b-instruct | grep -E "top_k|top_p|temperature"
-```
-
-You should see `qwen3vl.embedding_length 2560` (numbers per token),
-`qwen3vl.block_count 36` (layers), and `tokenizer.ggml.scores [0 1 2
-...+151933 more]` (3 shown + 151,933 more = 151,936 tokens), then the three
-picking settings.
-
-**Questions**
-
-1. How many numbers does the model use to describe the word " sky"?
-2. The vocabulary page has 151,936 rows of 2,560 numbers. How many weights is
-   that, and about what fraction of the model's 4.4 billion?
-3. To produce **one** token of an answer, which pages does the model use?
-4. Ask the model the same question twice. Why might the two answers differ?
-5. How does the model "decide" its answer is finished?
-
-<details><summary>answers</summary>
-
-1. **2,560** (if " sky" is one token; longer words may be two or three
-   tokens, each with its own 2,560).
-2. 151,936 × 2,560 ≈ **389 million**, about **a tenth** of the model. Models
-   that speak many languages need big vocabularies, and that costs size.
-3. **All of them**: all 36 layers' pages, then the vocabulary page.
-4. Ollama doesn't always pick the top-scoring token; it picks at random from
-   the top few, weighted by their chances.
-5. When the token picked is the special "done" token.
-
-</details>
-
----
-
-## station 3: memory (RAM), the kitchen counter
+## station 2: memory (RAM), the kitchen counter
 
 **The idea.** The model file lives on the **SSD** (storage: big, permanent,
 slow). To use it, Ollama **loads** it into **RAM** (memory: smaller,
@@ -213,10 +103,9 @@ free -h
 ollama ps
 ```
 
-You should see about 60 GB "total" in `free` (64 GB installed; a little is
-set aside before Linux even starts), and in `ollama ps`, the model with
-`UNTIL Forever` (Independence asked Ollama to keep it loaded). Note the `SIZE`
-column too; station 10 explains why it's bigger than the file.
+You should see about 60 GB "total" in `free` (64 GB installed; a little is set
+aside before Linux even starts), and in `ollama ps`, the model with
+`UNTIL Forever` (Independence asked Ollama to keep it loaded).
 
 **Questions**
 
@@ -237,52 +126,39 @@ column too; station 10 explains why it's bigger than the file.
 
 ---
 
-## station 4: CPU and GPU, two kinds of cook
+## station 3: CPU and GPU, two kinds of cook
 
-**The idea.** Station 2 showed that running a model is mostly multiply-and-add,
-the same simple step done billions of times. Two kinds of cook can do it:
-
-- The **CPU** is a few very smart, very fast cooks who can make anything:
-  yours has 8 **cores** (16 **threads**).
-- The **GPU** is hundreds of simpler cooks who all do the same step at the
-  same moment: the 780M has 12 **compute units** of 64 cooks each, 768 in
-  total. Multiply-and-add over millions of numbers is exactly what this crowd
-  is good at.
-
-Both work in time with a **clock**: a steady tick, billions of times a second
-(measured in MHz or GHz). On each tick, a cook can do one small step, *if* it
-has the numbers it needs.
+**The idea.** The **CPU** is a few very smart, very fast cooks who can make
+anything: yours has 8 **cores** (16 **threads**). The **GPU** is hundreds of
+simpler cooks who all do the same step at the same moment: the 780M has
+12 **compute units** of 64 cooks each, 768 in total. A language model is
+almost entirely "multiply these millions of numbers", the same simple step
+done over and over, which is exactly what the GPU's crowd is good at.
 
 Your 780M is **integrated**: built into the same chip as the CPU (AMD calls
 the combination an **APU**). A gaming PC's graphics card is **discrete**: a
 separate card with its own memory.
 
-**How a program gives the GPU work.** There are layers, like a car's controls
-connected to its engine:
+Both kinds of cook work in time with a **clock**: a steady tick, billions of
+times a second. On each tick a cook can do one small step, *if* it has the
+numbers it needs.
+
+Software needs a way to send work to the GPU. It goes through layers, like a
+car's standard controls (Vulkan), the wiring (RADV) and the engine computer
+(`amdgpu`):
 
 ```
- Ollama (the program)    "multiply these big grids of numbers"
-     │
- Vulkan        a standard language for giving any GPU work (AMD, Intel,
-     │         NVIDIA all support it). The car's standard controls.
- RADV          part of Mesa, Linux's open-source graphics package: turns
-     │         Vulkan into commands for AMD GPUs. The wiring.
- amdgpu        the kernel driver, inside Linux: powers the GPU, manages its
-     │         memory, sends it work. The engine computer.
- Radeon 780M   the hardware
+Ollama ─► Vulkan ─► RADV (Mesa) ─► amdgpu (inside Linux) ─► Radeon 780M
 ```
 
 | Word | Meaning |
 | --- | --- |
-| core / thread | one CPU cook / a way for one cook to juggle two jobs |
-| compute unit | a group of 64 GPU cooks |
 | clock | how many ticks per second a part runs at (MHz, GHz) |
-| integrated / discrete GPU | built into the CPU's chip / a separate graphics card |
-| kernel driver | the part of Linux that runs a device. Yours is `amdgpu`. |
-| Vulkan | a standard way for programs to use any GPU. Ollama uses it for your 780M. |
-| RADV (Mesa) | the program that implements Vulkan for AMD GPUs on Linux |
+| driver | the part of Linux that runs the GPU (the "kernel driver"). Yours is `amdgpu`. |
+| Vulkan | a standard way for programs to use any GPU (AMD, Intel, NVIDIA). Ollama uses it for your 780M. |
+| RADV | the program (part of Mesa, Linux's open-source graphics package) that turns Vulkan into commands for AMD GPUs |
 | ROCm | AMD's own compute toolkit. Faster when it works, but it doesn't support the 780M's chip (`gfx1103`). |
-| backend | which route Ollama uses (cpu, Vulkan, ROCm, CUDA for NVIDIA) |
+| backend | which of these Ollama uses (cpu, Vulkan, ROCm, CUDA for NVIDIA) |
 
 **Try it**
 
@@ -293,8 +169,9 @@ nproc
 watch -n 0.5 cat /sys/class/drm/card1/device/gpu_busy_percent
 ```
 
-(If `vulkaninfo` is missing, `sudo apt install vulkan-tools` adds it.) The
-last command shows how busy the GPU is, twice a second. Leave it running,
+(If `vulkaninfo` is missing, `sudo apt install vulkan-tools` adds it; you
+should see `radv` as the driver.) The last command shows how busy the GPU is,
+twice a second. Leave it running,
 then in a second terminal ask the model something long:
 
 ```bash
@@ -306,29 +183,24 @@ Watch the number while it writes. Press `Ctrl+C` to stop `watch`.
 **Questions**
 
 1. What does `gpu_busy_percent` show while idle, and while the model writes?
-2. Name your GPU's kernel driver, its Vulkan driver, and the backend Ollama
-   uses.
-3. Why is a crowd of 768 simple cooks better at station 2's multiply-and-add
-   than 8 brilliant ones?
-4. What does a cook do on a tick when the numbers it needs haven't arrived
-   yet?
+2. Name your GPU's driver, its Vulkan driver, and the backend Ollama uses.
+3. In the cookbook analogy, why is a crowd of 768 simple cooks better at this
+   job than 8 brilliant ones?
 
 <details><summary>answers</summary>
 
 1. About 0 while idle, then high (often 90–100%) while writing.
-2. Kernel driver `amdgpu`; Vulkan driver RADV (Mesa); backend Vulkan (ROCm was
-   dropped because it doesn't support `gfx1103`).
+2. Driver `amdgpu`; Vulkan driver RADV; backend Vulkan (ROCm was dropped
+   because it doesn't support `gfx1103`).
 3. The work is millions of identical small multiplications that don't depend
-   on each other, so 768 cooks can each take a slice at the same time. The
-   CPU's cooks are faster one by one, but there are far fewer of them.
-4. Nothing useful: it waits. The clock keeps ticking anyway. Hold on to this;
-   stations 6 and 7 are about exactly that waiting.
+   on each other, so 768 cooks can each take a slice at the same time. The CPU's
+   cooks are faster one by one, but there are far fewer of them.
 
 </details>
 
 ---
 
-## station 5: shared memory, one counter for everyone
+## station 4: shared memory, one counter for everyone
 
 **The idea.** A discrete graphics card has its own counter (**VRAM**). Your
 integrated 780M has **no memory of its own**; it shares the laptop's RAM with
@@ -373,32 +245,29 @@ ollama run qwen3-vl:4b-instruct "hi"
 2. Where does most of the model live: reserved VRAM or borrowed GTT?
 3. A ROG Ally handheld has 16 GB of RAM in total, shared the same way. About
    how much could its GPU borrow with Linux's default rule?
-4. What's one advantage of shared memory over a separate graphics card?
 
 <details><summary>answers</summary>
 
 1. `gtt_used`, by roughly the model's 8 GB (it should drop to a few hundred
    MiB). `vram_used` barely changes: that 2 GB also holds your screen.
 2. Borrowed GTT. The 2 GB reservation is mostly for the display.
-3. About **8 GB** (half), plus whatever VRAM slice its BIOS reserves.
-4. Flexibility and cost: one pool of memory serves both, so the GPU can use
-   31 GB on your laptop, far more than most graphics cards have. The price of
-   sharing comes in station 7.
+3. About **8 GB** (half), plus whatever slice its BIOS reserves as VRAM.
 
 </details>
 
 ---
 
-## station 6: bandwidth, the doorway
+## station 5: bandwidth, how fast pages reach the cooks
 
-**The idea.** The cooks can only work with numbers that are in their hands,
-and each cook has only a tiny **shelf** of its own: the **cache**, a few
-megabytes, far too small for a 3.3 GB cookbook. So the cookbook stays on the
-counter, and numbers are carried through a **doorway** to the cooks, a piece
-at a time, used, and dropped to make room for the next piece.
+**The idea.** **Bandwidth** is how many gigabytes per second can move between
+memory and the chip: the width of the doorway between the counter and the
+cooks. It's the most important number for how fast a model *writes*.
 
-The doorway doesn't *hold* anything; it's a speed. **Bandwidth** is how many
-gigabytes per second can come through it:
+The doorway doesn't *hold* anything; it's a speed. The cookbook stays on the
+counter. Each cook has only a tiny **shelf** of its own (the **cache**, a few
+megabytes on the chip), far too small for a 3.3 GB model, so pages are carried
+through the doorway a piece at a time, used, and dropped to make room for the
+next piece.
 
 Bandwidth = **transfers per second × bytes per transfer**:
 
@@ -415,16 +284,18 @@ Bandwidth = **transfers per second × bytes per transfer**:
 | MT/s | million transfers per second (memory speed) |
 | channel / bus width | how many bits travel per transfer. More lanes = wider doorway. |
 | DDR5 SO-DIMM | removable memory sticks (your laptop). Convenient, slower. |
-| LPDDR5 / LPDDR5X | memory soldered right next to the chip. Faster, not upgradeable. |
+| LPDDR5X | memory soldered right next to the chip. Faster, not upgradeable. |
 
 **Try it**
 
 ```bash
+cat /sys/class/drm/card1/device/pp_dpm_mclk
 sudo dmidecode -t memory | grep -E "^\s+(Size|Type|Speed|Configured Memory Speed):"
 ```
 
-You should see two DDR5 sticks at 5600 MT/s (it asks for your password
-because it reads the firmware's tables).
+You should see memory clocks `1000Mhz` and `2800Mhz` (the `*` marks the one
+in use right now: 2,800 MHz × 2 for DDR = 5,600), and from `dmidecode`, DDR5
+sticks at 5600 MT/s.
 
 **Questions**
 
@@ -433,8 +304,7 @@ because it reads the firmware's tables).
 3. Strix Point (EVO-X1): LPDDR5X-7500, 128-bit bus. Bandwidth?
 4. Strix Halo: LPDDR5X-8000, 256-bit bus. Bandwidth?
 5. Raspberry Pi 5: LPDDR4X-4267, 32-bit bus. Bandwidth?
-6. Why do machines with soldered LPDDR5X beat ones with DDR5 sticks, even with
-   the same chip?
+6. Why do Strix Point boxes with soldered LPDDR5X beat ones with DDR5 sticks?
 7. A mini PC is sold with **one** 16 GB stick instead of two 8 GB sticks.
    What happens to its bandwidth?
 
@@ -448,44 +318,102 @@ because it reads the firmware's tables).
 6. Soldered memory can run faster (7,500 vs 5,600 MT/s) because the wires are
    short; same bus width, so about a third more bandwidth.
 7. One stick fills only one 64-bit channel, so the doorway is **half as
-   wide**: about 45 GB/s. Always look for two matching sticks
-   ("2 × 8 GB", "dual channel").
+   wide**: about 45 GB/s. Always look for two matching sticks ("2 × 8 GB",
+   "dual channel").
 
 </details>
 
 ---
 
-## station 7: writing speed = bandwidth ÷ model size
+## station 6: writing speed = bandwidth ÷ model size
 
-**The idea.** Put stations 2 and 6 together. To write **each token** of an
-answer, its numbers pass through every page (station 2), and the pages don't
-fit on the shelf (station 6). So **for every token written, the whole cookbook
-comes through the doorway**, about 2.5 GB for the text part of your model.
-Each weight is used for just one multiply-and-add and then dropped, so the
-cooks spend most of their ticks **waiting** for pages (station 4,
-question 4). A job limited like this is **memory-bound**, and its ceiling is
-simple:
+**The idea.** Here's the strange rule from the start: to write **each
+token**, the model reads **all its weights** once. So the cooks spend most of
+their time waiting for pages to arrive through the doorway, not cooking. A
+job limited like this is **memory-bound**, and its ceiling is simple:
 
 ```
 most tokens per second ≈ bandwidth ÷ bytes read per token
 ```
 
-**One doorway, two cooks.** The CPU and GPU share the counter (station 5), so
-they also share the doorway. If the CPU is busy copying lots of memory at the
-same time, the GPU gets less of the 90 GB/s, and writing slows down. The GPU's
-**clock doesn't change**; it just spends more ticks waiting (stalling). Like a
-fast chef whose ingredients arrive on a shared conveyor belt: when someone
-else puts their things on the belt, the chef doesn't chop slower, they wait for
-the next onion more often.
+### why every token needs the whole cookbook
 
-**Mixture of experts.** Some models have, in each layer, many alternative
-pages ("experts") and use only a few per token. `qwen3-vl:30b-a3b-instruct`
-has 30 billion weights but uses only about 3 billion per token: it needs
-**memory** like a 30B model (about 20 GB) but reads only about **2 GB per
-token**, like a small one.
+The model never sees letters. It works in **tokens**: words and pieces of
+words from a fixed list chosen when it was trained. Yours knows **151,936**
+of them: whole words (" the", " Spanish"), pieces (" un", "believ", "able"),
+punctuation, accented letters, Chinese characters, and a few **special
+tokens**, such as one that means "I'm done answering".
+
+Making one new token takes three steps:
+
+**1. The token becomes a list of numbers.** Each token is looked up and turned
+into a list of **2,560 numbers** that describe it (its **embedding**).
+
+**2. The list goes through every page.** The weights are organized into
+**pages** (grids of numbers, really called **weight matrices**). The model has
+**36 layers** of about 7 pages each, about 250 pages in all. "Applying a page"
+is multiply-and-add. A tiny made-up example, with 2 numbers instead of 2,560:
+
+```
+token's numbers:  [2, 1]
+page:             new first number  = 2×3 + 1×1    = 7
+                  new second number = 2×0 + 1×(−2) = −2
+result:           [7, −2]   ← goes on to the next page
+```
+
+**3. The vocabulary page picks the token.** After 36 layers, the list
+describes **what should come next**. The last page, the **vocabulary page**,
+has one row of 2,560 numbers for each of the 151,936 tokens, a "fingerprint"
+for each. The list is compared with every row (multiply-and-add again), and
+each token gets a **score**. With 3 numbers and 3 tokens:
+
+```
+description of the next word:   [1, 0, 2]
+
+" blue"    row [ 1, 0, 1]  → 1×1 + 0×0 + 2×1 =  3   ← highest
+" green"   row [ 0, 1, 0]  → 1×0 + 0×1 + 2×0 =  0
+" banana"  row [−1, 0, 0]  → 1×(−1) + 0 + 0   = −1
+```
+
+Ollama picks one of the top-scoring tokens (at random among the best few, so
+the same question can get slightly different answers). The pick is the next
+token, and it goes back to step 1 to make the one after. If the pick is the
+"done" token, the answer ends.
+
+> **Analogy:** the 36 layers write a **description** of the next word ("a
+> colour, about the sky"). The vocabulary page is a **lineup of 151,936
+> suspects**, and the best match is chosen.
+
+So one token passes through **every page**, and the pages don't fit on the
+shelf (station 5). That's why the whole cookbook comes through the doorway
+for every token written.
+
+### one doorway, two cooks
+
+The CPU and GPU share the counter (station 4), so they share the doorway too.
+If the CPU is busy copying lots of memory at the same time, the GPU gets less
+of the 90 GB/s, and writing slows down. The GPU's **clock doesn't change**
+(station 3); it just spends more ticks **waiting** for pages. Like a fast chef
+whose ingredients arrive on a shared conveyor belt: when someone else puts
+their things on the belt, the chef doesn't chop slower; they wait for the
+next onion more often.
+
+### a model that skips pages
+
+Some models, called **mixture of experts**, have many alternative pages
+("experts") in each layer and use only a few for each token.
+`qwen3-vl:30b-a3b-instruct` has 30 billion weights but uses only about
+3 billion per token. It needs **memory** like a 30B model (about 20 GB) but
+reads only about **2 GB per token**, like a small one.
 
 | Word | Meaning |
 | --- | --- |
+| token | a word or piece of a word from the model's fixed list, about ¾ of an English word on average |
+| vocabulary | the model's full list of tokens (151,936 for yours) |
+| embedding | the list of numbers (2,560 for yours) that stands for one token |
+| page / weight matrix | a grid of weights; applying it turns one list of numbers into a new one |
+| layer | one step of pages that every token passes through (36 for yours) |
+| vocabulary page | the last page: one row per token, used to score which token comes next |
 | writing (decode, generation) | producing the answer, one token at a time |
 | eval rate | Ollama's name for writing speed, in tokens/s |
 | memory-bound | limited by bandwidth, not by how fast the cooks work |
@@ -495,16 +423,23 @@ token**, like a small one.
 **Try it**
 
 ```bash
+ollama show -v qwen3-vl:4b-instruct | grep -E "embedding_length|block_count|tokenizer.ggml.scores"
+```
+
+You should see `qwen3vl.embedding_length 2560` (numbers per token),
+`qwen3vl.block_count 36` (layers), and `tokenizer.ggml.scores [0 1 2
+...+151933 more]` (3 shown + 151,933 more = 151,936 tokens).
+
+```bash
 ollama run qwen3-vl:4b-instruct --verbose "Write three sentences about why the sky is blue."
 ```
 
 `--verbose` prints timings after the answer. Find `eval rate`. You should see
-about 26–29 tokens/s. (The first question after a long idle can be slower;
-station 11 explains why. Ask twice and use the second.)
+about 26–29 tokens/s (once warmed up; see station 10).
 
 **Try it: make the CPU hog the doorway.** This starts 4 copies of a tiny
-Python program that does nothing but copy 1 GB of memory over and over
-(it uses about 8 GB of RAM while it runs):
+Python program that only copies 1 GB of memory over and over (they use about
+8 GB of RAM while running), asks the same question, then stops the copies:
 
 ```bash
 for i in 1 2 3 4; do python3 -c 'b = bytearray(2**30)
@@ -513,24 +448,25 @@ ollama run qwen3-vl:4b-instruct --verbose "Write three sentences about why the s
 pkill -f "bytearray"
 ```
 
-The last line stops the copying. Compare the `eval rate` with your first run.
-(Not yet measured on this laptop.)
+Compare the `eval rate` with your first run. (Not yet measured on this
+laptop.)
 
 **Questions**
 
-1. With your ~90 GB/s and about 2.5 GB per token, what's the most tokens/s
-   the model could write?
+1. The text part of the model is about 2.5 GB. With your ~90 GB/s, what's the
+   most tokens/s it could write?
 2. You measured about 28. What fraction of the ceiling is that?
 3. Predict `qwen3:8b`'s writing speed (about 5 GB of weights). Then measure:
    `ollama run qwen3:8b --verbose "Write three sentences about why the sky is blue."`
    (It may think out loud first; that's fine.)
-4. Predict the 4B model's writing speed on Strix Point (120 GB/s) and Strix
-   Halo (256 GB/s).
-5. What happened to `eval rate` while the CPU copied memory? Why didn't the
+4. Predict the 4B model's speed on Strix Point and on Strix Halo.
+5. How many numbers describe the token " sky"? And the vocabulary page has
+   151,936 rows of 2,560 numbers: how many weights is that, and about what
+   fraction of the 4.4 billion?
+6. What happened to `eval rate` while the CPU copied memory? Why didn't the
    GPU's clock need to change for it to slow down?
-6. What's the writing-speed ceiling for `qwen3-vl:30b-a3b-instruct` on your
-   laptop? Why might the real speed land further below the ceiling than the
-   4B model's does?
+7. What's the writing-speed ceiling for `qwen3-vl:30b-a3b-instruct` on your
+   laptop?
 
 <details><summary>answers</summary>
 
@@ -544,14 +480,56 @@ The last line stops the copying. Compare the `eval rate` with your first run.
    Strix Halo 256 ÷ 2.5 × 0.78 ≈ **80 tokens/s**. Or Halo could run the 8B
    model at about 40, faster than the 4B runs now. (Estimates; only measuring
    on the real machine settles it.)
-5. It should drop (by how much depends on how much of the doorway the copies
+5. **2,560**. The vocabulary page: 151,936 × 2,560 ≈ **389 million** weights,
+   about **a tenth** of the model, and it comes through the doorway for every
+   token like every other page.
+6. It should drop (by how much depends on how much of the doorway the copies
    take). The GPU waits longer for each page, so it finishes fewer tokens per
-   second, at the same clock. Writing is limited by the doorway, not the
-   cooks.
-6. 90 ÷ 2 ≈ **45 tokens/s**. The experts it picks change from token to token
-   and are scattered around memory, and choosing them adds work, so MoE models
-   usually reach a smaller fraction of their ceiling. Only measuring tells you
-   how much.
+   second at the same clock. Writing is limited by the doorway, not the cooks.
+7. 90 ÷ 2 ≈ **45 tokens/s**. Expect real speed further below the ceiling than
+   the 4B model's: the experts change from token to token and choosing them
+   adds work. Only measuring tells you how much.
+
+</details>
+
+---
+
+## station 7: the same job on CPU and GPU
+
+**The idea.** CPU and GPU share the same memory and the same doorway, so why
+did the GPU write almost twice as fast? The CPU's 8 cooks can't keep the
+doorway full: they can't ask for pages fast enough, and they spend too long on
+the arithmetic. The GPU's 768 cooks can.
+
+**Try it.** In an interactive session you can tell Ollama to use zero GPU
+layers (the model reloads, so quit Independence first):
+
+```bash
+ollama run qwen3-vl:4b-instruct --verbose
+```
+
+Then type these lines one at a time:
+
+```text
+/set parameter num_gpu 0
+Write three sentences about why the sky is blue.
+/bye
+```
+
+Then run the same question again normally (on the GPU) and compare.
+
+**Questions**
+
+1. CPU `eval rate`: ____ GPU `eval rate`: ____ (earlier measurements: 15.5
+   and 28.3)
+2. Write down the `prompt eval rate` (reading speed) for both too:
+   CPU ____ GPU ____. Which gap is bigger, reading or writing?
+
+<details><summary>answers</summary>
+
+1. About 15 vs 28: the GPU writes about 1.8× faster.
+2. Not yet measured here; keep your numbers. Station 8 is about the
+   difference between reading and writing, and asks you to explain them.
 
 </details>
 
@@ -561,61 +539,55 @@ The last line stops the copying. Compare the `eval rate` with your first run.
 
 **The idea.** Answering has two phases:
 
-1. **Reading** your question (**prefill**, or prompt processing).
-2. **Writing** the answer (**decode**), one token at a time: station 7.
-
-Reading is different because **all of the question's tokens are already
-there**. Say the question (with Independence's instructions) is 1,500 tokens.
-That's a stack of 1,500 lists of 2,560 numbers: about 4 million numbers, **8 to
-15 MB**. That's tiny next to the 3.3 GB cookbook (still bigger than the shelf,
-though). So the cooks do this:
-
-- bring page 1 through the doorway and apply it to **all 1,500 tokens**;
-- bring page 2 and apply it to all 1,500 tokens; and so on.
-
-**One trip through the cookbook covers the whole question.** Each page is used
-1,500 times while it's in hand, so the cooks are busy, not waiting. Now the
-limit is the **cooks' arithmetic** (**compute-bound**), and the GPU shines.
-
-Neither a page nor the 1,500 tokens fits on the shelf, so the GPU cuts both
-into small **tiles**: a tile of a page and a tile of tokens, multiplied
-together on the shelf, then the next tiles. "One trip" is really a few, but
-far fewer than one per token.
-
-**Where the results go.** Each page's output is a new stack of 1,500 lists. It
-goes into a **scratch area** in RAM (Ollama's "compute buffer", tens of MB),
-and each layer's output replaces the one before. Two things come out of
-reading:
-
-- **notes for later**: at every layer, each token leaves two short lists
-  behind, a "key" and a "value", so that later tokens can **look back** at it.
-  These notes are the **KV cache**; station 10 measures it.
-- **the first word of the answer**: only the last token's final list goes to
-  the vocabulary page (station 2), which picks token 1 of the answer.
-
-Then writing starts: each new token passes through the whole cookbook (the
-doorway, station 7), reads the notes of every earlier token, and adds its own.
-
-```
-READING:  [1,500 lists] ──36 layers──► notes for all 1,500 saved (KV cache)
-                                       last list ──vocabulary page──► answer token 1
-WRITING:  [1 list] ──36 layers (whole cookbook) + read all notes──► next token, add its notes
-          [1 list] ──36 layers (whole cookbook) + read all notes──► next token …
-```
-
-| | Reading (prefill) | Writing (decode) |
-| --- | --- | --- |
-| What it processes | the question (and photo) | the answer |
-| Tokens per trip through the cookbook | all of them at once | one |
-| Limited by | the cooks' arithmetic (compute) | the doorway (bandwidth) |
-| Ollama calls it | `prompt eval rate` | `eval rate` |
+1. **Reading** your question (**prefill**, or prompt processing). All the
+   question's tokens are processed **together, in one batch**: the cookbook
+   is read once and every token's page-work is done at the same time. Now the
+   limit is the **cooks' arithmetic** (**compute-bound**), and the GPU shines.
+2. **Writing** the answer (**decode**), one token at a time, each needing the
+   whole cookbook. **Memory-bound** (station 6).
 
 In Independence's waterfall, █ "processing" is reading and ▒ "writing" is
 writing.
 
+### what "together, in one batch" means
+
+Say your question, with Independence's instructions, is 1,500 tokens. Each
+token is a list of 2,560 numbers (station 6), so the question is a stack of
+1,500 lists: about 4 million numbers, **8 to 15 MB**. That's tiny next to the
+3.3 GB cookbook. So the cooks:
+
+- bring page 1 through the doorway and apply it to **all 1,500 lists**;
+- bring page 2 and apply it to all 1,500 lists; and so on.
+
+Each page is used 1,500 times while it's in hand, so the cooks are busy
+instead of waiting. (Neither a page nor the stack fits on the shelf, so the GPU
+cuts both into small **tiles** and works tile by tile. "Once" is really a
+few times, but far fewer than once per token.)
+
+Where the results go: each page's output is a new stack of 1,500 lists, kept
+in a **scratch area** in RAM and replaced by the next layer's. Two things come
+out at the end:
+
+- **notes for later**: at every layer, each token leaves two short lists, a
+  "key" and a "value", so later tokens can **look back** at it. These notes are
+  the **KV cache** (station 9 measures them).
+- **the first word of the answer**: only the **last** token's final list goes
+  to the vocabulary page (station 6), which picks token 1 of the answer.
+
+Then writing starts: each new token goes through the whole cookbook, reads the
+notes of every earlier token, and adds its own.
+
+```
+READING:  [1,500 lists] ──36 layers──► notes for all 1,500 saved (KV cache)
+                                       last list ──vocabulary page──► answer token 1
+WRITING:  [1 list] ──36 layers (whole cookbook) + read all notes──► next token, add notes
+          [1 list] ──36 layers (whole cookbook) + read all notes──► next token …
+```
+
 | Word | Meaning |
 | --- | --- |
 | prefill / prompt processing | reading the prompt, many tokens at once |
+| prompt eval rate | Ollama's name for reading speed |
 | batch | many tokens handled in one pass over the weights |
 | compute-bound | limited by how fast the cooks calculate |
 | tiling | cutting big grids into shelf-sized pieces |
@@ -640,10 +612,10 @@ Look at `prompt eval count` and `prompt eval rate`.
 
 > **Watch out for the prompt cache.** If you send the *exact* same prompt
 > twice, Ollama reuses the notes (KV cache) from last time and skips reading
-> those tokens (`prompt eval cached` in the output), so the reading time looks
-> impossibly fast. Change a word to get a fresh read. (The Pi's Hailo bridge
-> had a cache like this too; restoring it turned out slower than re-reading,
-> so Milestone 10 removed it.)
+> those tokens (`prompt eval cached` in the output), so the reading time looks impossibly
+> fast. Change a word to get a fresh read. (The Pi's Hailo bridge had a cache
+> like this too; restoring it turned out slower than re-reading, so
+> Milestone 10 removed it.)
 
 **Questions**
 
@@ -651,77 +623,36 @@ Look at `prompt eval count` and `prompt eval rate`.
 2. Why is writing never anywhere near that fast?
 3. Which phase would a stronger GPU speed up most? Which phase does more
    bandwidth speed up?
-4. When the CPU hogs the doorway (station 7's experiment), which phase should
+4. Look back at your station 7 numbers. Was the CPU-vs-GPU gap bigger for
+   reading or for writing? Explain it now.
+5. When the CPU hogs the doorway (station 6's experiment), which phase should
    suffer more?
 
 <details><summary>answers</summary>
 
-1. The weights come through the doorway about once per batch, whatever its
-   size, so a long prompt shares that cost across more tokens and keeps more
-   of the 768 cooks busy.
+1. The weights are read once per batch, whatever its size, so a long prompt
+   shares that cost across more tokens and keeps more of the 768 cooks busy.
 2. Writing can't be batched: each token depends on the one before it, so it's
-   one full trip through the cookbook per token.
+   one full read of the weights per token.
 3. A stronger GPU (more cooks) speeds up **reading**; more bandwidth (a wider
    doorway) speeds up **writing**. Strix Halo has both: a bigger GPU
    (40 compute units vs 12) and about three times the bandwidth.
-4. **Writing**, because it depends on the doorway. Reading mostly waits on
-   arithmetic, so it should suffer less. (A prediction; you can test it by
-   adding the teacher-prompt command to station 7's experiment.)
+4. Expect **reading** to show the bigger gap: it's limited by arithmetic,
+   where 768 cooks crush 8, while writing is limited by the doorway both
+   share. If your numbers disagree, that's a finding worth writing down.
+5. **Writing**, because it depends on the doorway. Reading mostly waits on
+   arithmetic. (A prediction; add the teacher-prompt command to station 6's
+   experiment to test it.)
 
 </details>
 
 ---
 
-## station 9: the same job on CPU and GPU
-
-**The idea.** CPU and GPU share the same memory and the same doorway, so why
-does the GPU write almost twice as fast? The CPU's 8 cooks can't keep the
-doorway full: they can't ask for pages fast enough, and they spend too long on
-the arithmetic. The GPU's 768 cooks can. And for reading, which is all
-arithmetic (station 8), the crowd should win by even more.
-
-**Try it.** In an interactive session you can tell Ollama to use zero GPU
-layers (the model reloads, so quit Independence first):
-
-```bash
-ollama run qwen3-vl:4b-instruct --verbose
-```
-
-Then type these lines one at a time:
-
-```text
-/set parameter num_gpu 0
-Write three sentences about why the sky is blue.
-/bye
-```
-
-Then run the same question again normally (on the GPU) and compare.
-
-**Questions**
-
-1. CPU `eval rate`: ____ GPU `eval rate`: ____ (earlier measurements: 15.5
-   and 28.3)
-2. Compare `prompt eval rate` too. Which gap is bigger, reading or writing?
-   Does that match station 8?
-
-<details><summary>answers</summary>
-
-1. About 15 vs 28: the GPU writes about 1.8× faster.
-2. Expect reading to show the bigger gap (not yet measured here), because
-   reading is limited by arithmetic (where 768 cooks crush 8), while writing is
-   limited by the shared doorway. If your numbers disagree, that's a finding
-   worth writing down.
-
-</details>
-
----
-
-## station 10: photos are tokens too, and so is the memory of the conversation
+## station 9: photos are tokens too, and so is the memory of the conversation
 
 **The idea, part 1: photos.** The model can't see pixels. The **projector**
-(vision encoder, station 1) cuts a photo into small patches and turns each
-into tokens, which are then read like text (station 8). A big photo becomes
-**a lot** of tokens.
+(vision encoder) cuts a photo into small patches and turns each into tokens,
+which are then read like text. A big photo becomes **a lot** of tokens.
 
 **Try it**
 
@@ -731,28 +662,26 @@ ollama run qwen3-vl:4b-instruct --verbose "Describe this picture in one sentence
 
 The image is 1,254 × 1,254 pixels. You should see `Added image` and a
 `prompt eval count` of about 1,538 tokens. Fresh (not cached) it took about
-8 s to read: about 200 tokens/s, slower than text of the same length
-(station 8's table), probably because the projector does its own work on the
-photo first.
+8 s to read.
 
-**The idea, part 2: context and the KV cache.** **Context** is everything the
-model holds in mind at once: system prompt, conversation, photos. Station 8
-showed that every token leaves notes (the KV cache) so later tokens can look
-back at it. Ollama reserves room for the notes of the **whole context window**
-up front, as soon as the model loads. On the GPU it chose a window of
-**32,768** tokens.
+**The idea, part 2: context and the KV cache.** Run `ollama ps` and look at
+`SIZE`: **8.0 GB**. But `ollama list` said the file is **3.3 GB**. Where do the
+other 4.7 GB come from?
 
-That's the answer to station 3's puzzle: `ollama list` says **3.3 GB** (the
-file, weights only), but `ollama ps` says **8.0 GB** (weights **plus** room for
-32,768 tokens of notes).
+**Context** is everything the model holds in mind at once: system prompt,
+conversation, photos. Station 8 showed that every token leaves notes, the
+**KV cache**, so later tokens can look back at it. Ollama reserves room for the
+notes of the **whole context window** up front, as soon as the model loads. On
+the GPU it chose a window of **32,768** tokens, and those notes are the extra
+4.7 GB.
 
-You can even predict the size of one token's notes from the model's numbers
+You can predict one token's notes from the model's numbers
 (`ollama show -v`: `block_count 36`, `head_count_kv 8`, `key_length 128`):
 
 ```
-per layer:  8 × 128 numbers for the key + 8 × 128 for the value = 2,048 numbers
-36 layers:  2,048 × 36 = 73,728 numbers
-2 bytes each:  ≈ 147,000 bytes ≈ 150 KB per token
+per layer:   8 × 128 numbers for the key + 8 × 128 for the value = 2,048 numbers
+36 layers:   2,048 × 36 = 73,728 numbers
+2 bytes each: ≈ 147,000 bytes ≈ 150 KB per token
 ```
 
 | Word | Meaning |
@@ -760,6 +689,7 @@ per layer:  8 × 128 numbers for the key + 8 × 128 for the value = 2,048 number
 | projector / vision encoder | turns a photo into tokens |
 | image tokens | the tokens a photo becomes. More pixels, more tokens. |
 | context window | the most tokens the model can hold in mind at once |
+| KV cache | the model's per-token notes about the context, kept in memory |
 | `num_ctx` | Ollama's setting for the context window size |
 
 **Try it.** Shrink the window and watch the size change (quit Independence
@@ -782,67 +712,71 @@ ollama ps
 
 **Questions**
 
-1. The photo was about 1,538 tokens. Why did photo questions feel so slow on
-   the Pi, whose Hailo reads far more slowly?
+1. The photo was about 1,538 tokens. How many seconds of reading is that at
+   about 200 tokens/s? How does that explain why photo questions felt slow on
+   the Pi?
 2. `ollama ps` SIZE at 4,096 context: ____ GB. At 32,768: 8.0 GB. The
    difference ÷ 28,672 extra tokens = about how many KB per token? Does it
    match the 150 KB worked out above?
-3. Independence keeps the last six exchanges. Why does that keep the context
+3. In one sentence: why does `ollama ps` (8.0 GB) differ from `ollama list`
+   (3.3 GB)?
+4. Independence keeps the last six exchanges. Why does that keep the context
    (and the reading time) from growing forever?
-4. On a 16 GB ROG Ally, the GPU can borrow about 8 GB (station 5). Why would
+5. On a 16 GB ROG Ally, the GPU can borrow about 8 GB (station 4). Why would
    you set the context to 8,192 tokens there instead of 32,768? Roughly how
    big would the loaded model be?
 
 <details><summary>answers</summary>
 
-1. Every photo adds about 1,500 tokens to read, and reading speed on the Hailo
-   is far lower, so the reading time balloons. That's why Independence shrinks
-   photos to 512 × 288 on the Pi: fewer pixels, fewer tokens.
+1. 1,538 ÷ 200 ≈ **8 s**. The Pi's Hailo reads far more slowly, which is why
+   Independence shrinks photos to 512 × 288 on the Pi: fewer pixels, fewer
+   tokens. (A photo reads at about 200 tokens/s, slower than text of the same
+   length in station 8's table, probably because the projector does its own
+   work on the photo first.)
 2. Expect about **3.5–4 GB** at 4,096. (8.0 − 3.7) GB ÷ 28,672 ≈ **150 KB
-   per token**, matching the calculation: the notes really are 2,048 numbers
-   per layer per token.
-3. Old exchanges are dropped, so the context, and the tokens re-read each
+   per token**, matching the calculation.
+3. `ollama list` is the file (weights only). `ollama ps` is the loaded model:
+   weights **plus** the KV cache reserved for a 32,768-token window.
+4. Old exchanges are dropped, so the context, and the tokens re-read each
    turn, stay bounded.
-4. At 32,768, the notes alone reserve about 4.9 GB (32,768 × 150 KB), plus
+5. At 32,768, the notes alone reserve about 4.9 GB (32,768 × 150 KB), plus
    3.3 GB of weights: over 8 GB, more than the GPU can borrow. At 8,192, the
-   notes need about 1.2 GB, so the model is about **4.5–5 GB** and fits with
-   room to spare. 8,192 is still enough for a photo (about 1,500 tokens) and
-   a few exchanges.
+   notes need about 1.2 GB, so the model is about **4.5–5 GB** and fits.
+   8,192 is still enough for a photo (about 1,500 tokens) and a few exchanges.
 
 </details>
 
 ---
 
-## station 11: clocks and power
+## station 10: warm-up and power, why answers are sometimes slower
 
-**The idea, part 1: warm-up.** To save battery, the GPU and memory slow their
-clocks (station 4) when idle. The memory clock drops from 2,800 MHz to
-1,000 MHz, which narrows the doorway (station 6: transfers per second ×
-bytes). In one measurement here, the first answer after idling wrote at
-16.8 tokens/s and the next at 28.7. The likely reason (not proven) is that the
-first request runs partly at the slow speeds until the clocks ramp up; this
-station lets you check it. Note that busy memory makes the memory clock go
-**up**, not down.
+**The idea.** To save battery, the GPU and memory slow down when idle. The
+memory clock drops from 2,800 MHz to 1,000 MHz (the `*` in `pp_dpm_mclk`),
+and that's a narrower doorway. In one measurement here, the first answer
+after idling wrote at 16.8 tokens/s and the next at 28.7. The likely reason
+(not proven) is that the first request runs partly at the slow speeds until
+the clocks ramp up; this station lets you check it. (Busy memory makes the
+memory clock go **up**, not down.)
 
-**The idea, part 2: one power budget.** The CPU and GPU are on one chip, which
-is allowed a certain amount of power (35–54 W on your laptop) and must stay
-cool. If the CPU works hard, it uses part of that budget and heats the chip,
-and the chip may **lower the GPU's clock** to stay within limits. That hurts
-the work limited by arithmetic, **reading** (station 8), more than writing.
-
-So there are two different ways a busy CPU can slow the GPU:
+**One power budget.** The CPU and GPU are on one chip, which is allowed a
+certain amount of power (35–54 W on your laptop) and must stay cool. If the
+CPU works hard, it uses part of that budget and heats the chip, and the chip
+may **lower the GPU's clock** to stay within its limits. That hurts the work
+limited by arithmetic, **reading** (station 8), more than writing. So a busy
+CPU can slow the GPU in two different ways:
 
 | | What's shared | What happens | Hurts most |
 | --- | --- | --- | --- |
-| Memory | the doorway (bandwidth) | the GPU waits for pages; clock unchanged (station 7) | writing |
+| Memory | the doorway (bandwidth) | the GPU waits for pages; its clock is unchanged (station 6) | writing |
 | Power | the power budget and heat | the GPU's clock may be lowered | reading, photos |
 
-Handhelds make the power limit a setting: the ROG Ally has power modes
-from about 10 W to 30 W.
+Handhelds make the power limit a setting: the ROG Ally has power modes from
+about 10 W to 30 W.
 
 | Word | Meaning |
 | --- | --- |
-| power states (DPM) | the clock speeds a part switches between to save power |
+| clock | how many ticks per second a part runs at (MHz) |
+| power states (DPM) | the speeds a part switches between to save power |
 | power budget (TDP) | how much power the chip is allowed to use, in watts |
 | throttling | lowering clocks to stay within power or heat limits |
 
@@ -852,9 +786,8 @@ from about 10 W to 30 W.
 watch -n 0.5 cat /sys/class/drm/card1/device/pp_dpm_mclk
 ```
 
-The `*` marks the current memory clock. In a second terminal, ask a question
-and watch the `*` move from `1000Mhz` to `2800Mhz`, then back down a little
-after it finishes.
+In a second terminal, ask a question and watch the `*` move from `1000Mhz` to
+`2800Mhz`, then back down a little after it finishes.
 
 **Questions**
 
@@ -865,8 +798,8 @@ after it finishes.
 
 <details><summary>answers</summary>
 
-1. The memory and GPU clocks start low (narrow doorway, slower cooks) and take
-   a moment to speed up.
+1. The memory and GPU clocks start low (narrow doorway) and take a moment to
+   speed up.
 2. A trade-off: low clocks when idle save battery, at the cost of a slower
    start. A device could raise clocks the moment you press the talk button,
    before the question even arrives.
@@ -907,7 +840,7 @@ See also: [how the GPU was set up](ollama-gpu.md).
 
 ---
 
-## station 12: read real spec sheets
+## station 11: read real spec sheets
 
 **The idea.** Everything above, applied to machines you could actually buy.
 For each one, the four numbers that matter for Independence: **memory size**
@@ -937,22 +870,24 @@ Useful facts for the questions:
 
 - Your current model (`qwen3-vl:4b-instruct`) reads about **2.5 GB** of weights
   per token; on your laptop it writes at about **78%** of the bandwidth
-  ceiling (station 7).
+  ceiling.
 - `qwen3-vl:30b-a3b-instruct` is about **20 GB**, plus about **3 GB** for a
-  32,768-token context, but reads only about **2 GB** per token (station 7's
-  mixture of experts).
+  32,768-token context, but reads only about **2 GB** per token (station 6's
+  mixture-of-experts idea: only about 3 of its 30 billion weights are used per
+  token).
 - On Linux, an integrated GPU may borrow **about half of the RAM** by default
-  (station 5). Strix Halo machines can be set to give the GPU much more.
-- Your laptop reads a 1,538-token photo in about **8 s** (station 10).
+  (your 64 GB laptop: about 31 GB). Strix Halo machines can be set to give the
+  GPU much more.
+- Your laptop reads a 1,538-token photo in about **8 s**.
 - A 2 × 16 GB DDR5-5600 SO-DIMM kit was listed at roughly **$330–470** in late
   2026 (undated listings; check current prices). An SSD costs extra too.
-- A "barebone" is a computer without memory, storage or an operating system.
+- A **barebone** is a computer without memory, storage or an operating system.
   A mini PC (B, D, E, F, J) also has **no microphone, speakers, buttons,
   battery or camera**; a handheld like I has all of those except a camera.
 
 **Questions**
 
-1. Work out the bandwidth (GB/s) of each product A–J. (Station 6: MT/s ×
+1. Work out the bandwidth (GB/s) of each product A–J. (Station 5: MT/s ×
    bytes per transfer. 128-bit = 16 bytes, 256-bit = 32 bytes.)
 2. Predict how fast each would *write* with your current 4B model
    (bandwidth ÷ 2.5 GB × 0.78). Which ones would feel about the same as your
@@ -980,7 +915,7 @@ Useful facts for the questions:
 12. A cheaper ROG Ally listing says "Ryzen **Z1**" (no "Extreme"). Why does
     one missing word matter so much for Independence?
 13. How would I compare with your laptop, for writing and for reading a photo?
-    What setting must you change for your current model to fit (station 10)?
+    What setting must you change for your current model to fit (station 9)?
 
 <details><summary>answers</summary>
 
@@ -1011,19 +946,20 @@ Useful facts for the questions:
    everything else.)
 
 6. Reading depends mostly on compute units (and power): **F = G (40) >
-   D = E (16) > A = B = H = J (12) > C and I (12, at lower power)**. F has
-   about 3.3× the compute units of your 780M, so roughly 8 ÷ 3.3 ≈ **2.5–3 s**
-   for the same photo. (A rough estimate: clock speeds and drivers matter too.
-   Measure before trusting it.)
+   D = E (16) > A = B = H = J (12) > C and I (12, at lower power)**.
+   F has about 3.3× the compute units of your 780M, so roughly 8 ÷ 3.3 ≈
+   **2.5–3 s** for the same photo. (A rough estimate: clock speeds and drivers
+   matter too. Measure before trusting it.)
 
-7. **Starting point for learning: I**, the ROG Ally. It's already a battery
-   device with speakers, microphones and buttons, with the same GPU and a bit
-   more bandwidth than your laptop. Add a USB camera and Linux and you have a
-   handheld prototype. **Starting point for your own hardware: C**, the
-   Framework 13 mainboard: a bare board made to run on its own from USB-C
-   power, designed for a battery, 15–30 W. **Path to a real product: H**, the
-   Advantech module, because it's built for carrier boards and has long-term
-   supply, which consumer boards don't promise.
+7. **Starting point: C**, the Framework 13 mainboard. It's a bare board made
+   to run on its own from USB-C power, it's designed for a battery, it uses
+   15–30 W, and it has the same GPU and bandwidth as your laptop. Expect
+   writing close to today's and somewhat slower photo reading at low power;
+   measure it. **Path to a product: H**, the Advantech module, because it's
+   built for carrier boards and has long-term supply, which a consumer laptop
+   board doesn't promise. **Quickest handheld prototype: I**, the ROG Ally: it
+   already has the battery, speakers, microphones and buttons; add Linux and a
+   USB camera.
 
 8. For Independence, **probably not**. 64 GB already fits the 30B-A3B model
    with room to spare. 128 GB only matters for models over about 50 GB, such
@@ -1057,15 +993,15 @@ Useful facts for the questions:
 
 13. **Writing:** a little faster (102 vs 90 GB/s, about 32 vs 28 tokens/s).
     **Reading a photo:** about the same or slower, because the same 12 compute
-    units run at a lower power limit (station 11); use its highest power
+    units run at a lower power limit (station 10); use its highest power
     mode. **Setting:** the context window. At 32,768 tokens the model would
-    need over 8 GB; set about 8,192 (station 10, question 4).
+    need over 8 GB; set about 8,192 (station 9, question 5).
 
 </details>
 
 ---
 
-## station 13: who makes what
+## station 12: who makes what
 
 **The idea.** No single company makes a computer. A laptop is a stack of
 companies, the way a restaurant meal is a chain from farm to plate:
@@ -1097,7 +1033,7 @@ designs the chip ──► manufactures it ──► puts it on a board ──�
 
 | Company | Where | Makes | In Independence |
 | --- | --- | --- | --- |
-| **AMD** | USA | Ryzen CPUs, Radeon GPUs, XDNA NPUs, ROCm, the `amdgpu` driver | your laptop's chip; Strix Point and Halo |
+| **AMD** | USA | Ryzen CPUs, Radeon GPUs, XDNA NPUs, ROCm | your laptop's chip; Strix Point and Halo |
 | **TSMC** | Taiwan | manufactures chips for AMD, Apple, NVIDIA, Qualcomm, ... | builds the chips AMD designs |
 | **Samsung, SK hynix, Micron** | Korea, Korea, USA | memory (DRAM) chips | inside every memory stick and soldered memory; the 2026 shortage |
 | **Intel** | USA | Core CPUs, Arc GPUs | your Meerkat (Iris Xe graphics) |
@@ -1184,12 +1120,12 @@ are both AMD (1002 was ATI's, the graphics company AMD bought in 2006),
 3. Which company made your memory sticks?
 4. Decode **Ryzen 7 8845HS**: year, tier, core generation, power class. Which
    codename is it?
-5. In station 12, group products A–J by codename. Which groups would run
+5. In station 11, group products A–J by codename. Which groups would run
    Independence at the same speed?
 6. On the Pi: who designed the CPU cores, who made the chip, who made the
    board, who made the AI accelerator?
 7. Why did the 2026 memory shortage raise the price of *every* product in
-   station 12, from every brand?
+   station 11, from every brand?
 8. Which parts of Independence's software come from which companies? Which
    could be swapped for another company's without changing the hardware?
 9. If you built a product on the Advantech module (H), list the companies you
@@ -1213,7 +1149,7 @@ are both AMD (1002 was ATI's, the graphics company AMD bought in 2006),
 5. **Phoenix/Hawk Point (780M):** A, B, C, H, I, J. **Strix Point (890M):**
    D, E. **Strix Halo (8060S):** F, G. Same codename doesn't guarantee the
    same speed, though: memory decides writing speed, which is why D and E
-   differ, and I is a little faster than A (station 12, questions 3 and 13).
+   differ, and I is a little faster than A (station 11, questions 3 and 13).
 6. Cores: **Arm** (Cortex-A76). Chip: **Broadcom** (BCM2712). Board:
    **Raspberry Pi Ltd**. Accelerator: **Hailo**.
 7. Almost all DRAM comes from three companies (Samsung, SK hynix, Micron).
@@ -1222,10 +1158,10 @@ are both AMD (1002 was ATI's, the graphics company AMD bought in 2006),
 8. Model: **Alibaba** (Qwen). Speech to text: **OpenAI** (Whisper, run by
    ggml-org's whisper.cpp). Speech: **Open Home Foundation** (Piper). Runner:
    **Ollama** and **ggml-org** (llama.cpp). GPU access: **Khronos** (Vulkan)
-   and **Mesa** (RADV), on **AMD**'s `amdgpu` kernel driver (station 4). All
-   of it is swappable software: another model, another speech engine, another
-   runner. The hardware stays the same; Independence's Ollama backend already
-   accepts any model Ollama can run.
+   and **Mesa** (RADV), on **AMD**'s `amdgpu` kernel driver. All of it is
+   swappable software: another model, another speech engine, another runner.
+   The hardware stays the same; Independence's Ollama backend already accepts
+   any model Ollama can run.
 9. **AMD** (chip design), **TSMC** (manufacturing), a **memory maker**,
    **Advantech** (module), whoever makes and assembles **your carrier board**,
    and the makers of the microphone, speaker, camera, battery and case. The
