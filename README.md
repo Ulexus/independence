@@ -24,6 +24,20 @@ hold to talk ─► Whisper ─────────► Qwen3-VL ────
   when the program exits.
 - **The camera only on request.** A photo is taken only when you ask for one.
 
+## A free language tutor on your own computer
+
+Independence can be a patient speaking partner for learning a language, with
+a [tutor](docs/voice-and-language.md#example-a-spanish-tutor-that-finds-your-level)
+that works out your level as you talk; so far only Spanish, with a voice from
+Mexico or Spain, has been tested. It's free, needs no account or internet
+once set up, and nothing you say leaves your computer. Treat it as a
+conversation partner rather than a grammar authority, since its corrections
+are still being tested.
+
+```bash
+cargo run -- --voice --language es --region MX
+```
+
 Written in Rust. More in [the vision](VISION.md) and
 [the architecture](docs/ARCHITECTURE.md).
 
