@@ -33,8 +33,10 @@ You need Rust, [Ollama](https://ollama.com), and the build tools for
 whisper.cpp (`cmake`, `clang`, `libasound2-dev` on Debian/Ubuntu).
 
 ```bash
-# 1. The model (once)
-ollama pull qwen3-vl:4b-instruct
+# 1. The model (once, 19 GB; needs about 22 GB of memory the GPU can use)
+ollama pull qwen3-vl:30b-a3b-instruct
+# On a machine with less memory, use the 3.3 GB model instead and add
+# --model qwen3-vl:4b-instruct to the commands below.
 
 # 2. Speech: Piper, a voice, and Whisper (once)
 python3 -m venv ~/.local/share/independence/piper-venv

@@ -3,6 +3,17 @@
 What each milestone changed, newest first, as it appeared in the README at the
 time. Full specs are the `MILESTONE_*.md` files in this folder.
 
+Milestone 14 makes the laptop use a much bigger model, Qwen3-VL 30B-A3B,
+without getting slower. It holds 30 billion weights but uses only about 3
+billion for each word, and on this laptop the speed of writing depends on
+how much it reads from memory per word, so it writes about 33 tokens (pieces of words) a
+second against the old 4B model's 28. It needs a 19 GB download and about 22 GB of
+memory. Voice mode also now tells the model that you only hear its answers,
+so it should write plain spoken sentences: no emoji, asterisks or numbered
+lists, which the voice would otherwise read out loud. That is a request to
+the model, not a filter; in tests the 30B model followed it every time, and
+the old 4B did not always. See [the milestone](MILESTONE_14_LAPTOP_MODEL_AND_SPOKEN_ANSWERS.md).
+
 Milestone 13 lets you choose voice mode by language and region instead of
 file paths. `--language es --region MX` practises Mexican Spanish: Whisper
 expects Spanish (with its multilingual model) and the Mexican voice, with its
