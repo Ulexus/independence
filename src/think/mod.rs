@@ -24,7 +24,7 @@ const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 // model, but avoids spending a large part of a short interaction on a hidden
 // reasoning pass. Callers can still choose a different local model through
 // `OLLAMA_MODEL`.
-const DEFAULT_OLLAMA_MODEL: &str = "qwen3-vl:4b-instruct";
+const DEFAULT_OLLAMA_MODEL: &str = "qwen3-vl:30b-a3b-instruct";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_IMAGES_PER_REQUEST: usize = 1;
@@ -1537,6 +1537,18 @@ mod tests {
             voice_instructions(Some("  \n")),
             "blank is no persona"
         );
+    }
+
+    #[test]
+    fn voice_instructions_say_the_answer_is_only_heard() {
+        // A request to the model, not enforcement: nothing removes symbols
+        // the model writes anyway.
+        let rules = VOICE_INSTRUCTIONS;
+        assert!(rules.contains("they hear it and never see it"));
+        for symbol_kind in ["emoji", "asterisks", "markdown", "numbered lists"] {
+            assert!(rules.contains(symbol_kind), "{symbol_kind} is ruled out");
+        }
+        assert!(rules.contains("first, then, and finally"));
     }
 
     #[test]

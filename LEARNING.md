@@ -279,6 +279,29 @@ start the Spanish tutor"), and the same answer is what it would *say*. That
 is also why the choosing lives in Independence rather than in a launcher
 script: a script can't answer a question asked out loud.
 
+### A bigger model that is not slower (Milestone 14)
+
+Writing each token means reading the model's weights from memory, and on
+this laptop memory delivers about 89.6 GB/s (5,600 million transfers a
+second × 8 bytes × 2 channels). The GPU could do the arithmetic far faster,
+so the speed limit is simply `bandwidth ÷ bytes read per token`: the job is
+*memory-bound*. Qwen3-VL 30B-A3B is a "mixture of experts": each of its 48
+layers has 128 small expert networks, and a router picks 8 of them per
+token. So it stores 30.5B weights (about 20 GB at ~4.85 bits each) but reads
+only about 3.3B of them per token, around 2 GB, which is less than the 4B
+model reads. Measured: about 33 tokens/s against the 4B's 28. Its size still
+has to fit: the weights plus about 3 GB of conversation memory (the "KV
+cache", 96 KB per token × 32,768 tokens) come to about 22 GB, under the
+~30 GB that Linux lets the GPU borrow (half of RAM).
+
+`src/think/voice.txt` now says plainly that the answer is heard and never
+seen. That is guidance, not a guarantee: the application does not remove
+symbols, so a model that ignores the rule would have them read aloud. The
+4B often ignored it once an emoji was in the conversation history, because
+small models copy their own recent answers. The 30B followed it in every
+test. See the [milestone](docs/milestones/MILESTONE_14_LAPTOP_MODEL_AND_SPOKEN_ANSWERS.md)
+for the numbers.
+
 ## Observability follows ownership, not dialogue
 
 [`src/telemetry.rs`](src/telemetry.rs) adds a fifth, deliberately passive

@@ -24,6 +24,20 @@ hold to talk ─► Whisper ─────────► Qwen3-VL ────
   when the program exits.
 - **The camera only on request.** A photo is taken only when you ask for one.
 
+## A free language tutor on your own computer
+
+Independence can be a patient speaking partner for learning a language, with
+a [tutor](docs/voice-and-language.md#example-a-spanish-tutor-that-finds-your-level)
+that works out your level as you talk; so far only Spanish, with a voice from
+Mexico or Spain, has been tested. It's free, needs no account or internet
+once set up, and nothing you say leaves your computer. Treat it as a
+conversation partner rather than a grammar authority, since its corrections
+are still being tested.
+
+```bash
+cargo run -- --voice --language es --region MX
+```
+
 Written in Rust. More in [the vision](VISION.md) and
 [the architecture](docs/ARCHITECTURE.md).
 
@@ -33,8 +47,10 @@ You need Rust, [Ollama](https://ollama.com), and the build tools for
 whisper.cpp (`cmake`, `clang`, `libasound2-dev` on Debian/Ubuntu).
 
 ```bash
-# 1. The model (once)
-ollama pull qwen3-vl:4b-instruct
+# 1. The model (once, 19 GB; needs about 22 GB of memory the GPU can use)
+ollama pull qwen3-vl:30b-a3b-instruct
+# On a machine with less memory, use the 3.3 GB model instead and add
+# --model qwen3-vl:4b-instruct to the commands below.
 
 # 2. Speech: Piper, a voice, and Whisper (once)
 python3 -m venv ~/.local/share/independence/piper-venv

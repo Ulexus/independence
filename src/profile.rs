@@ -27,7 +27,7 @@ use crate::{
 
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 const DEFAULT_HAILO_VLM_URL: &str = "http://127.0.0.1:11435";
-const LAPTOP_MODEL: &str = "qwen3-vl:4b-instruct";
+const LAPTOP_MODEL: &str = "qwen3-vl:30b-a3b-instruct";
 const PI_TEXT_MODEL: &str = "gemma3:1b";
 /// This is the local bridge's model alias, not an Ollama model tag. The bridge
 /// maps it to the pre-downloaded Hailo Qwen3-VL HEF.
@@ -536,6 +536,15 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.headset_detection, HeadsetDetection::Off);
         assert!(resolved.headset.is_none());
+    }
+
+    #[test]
+    fn the_laptop_default_is_the_mixture_of_experts_vision_model() {
+        // About 20 GB, but it reads only its ~3B active weights per token,
+        // so on the laptop it writes as fast as the 4B model did.
+        let defaults = defaults_for(None);
+        assert_eq!(defaults.model, "qwen3-vl:30b-a3b-instruct");
+        assert_eq!(defaults.backend, ModelBackend::Ollama);
     }
 
     #[test]

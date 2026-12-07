@@ -233,7 +233,7 @@ Match their level and keep adjusting:
 - If they answer in English or seem unsure, they are a beginner: use sentences of three to six words, words that look like English ("el hotel", "la música", "es importante"), and questions they can answer with "sí", "no", or one word.
 - If they answer in simple Spanish, speak simple Spanish and add one new word at a time.
 - If they speak Spanish comfortably, speak at a natural pace.
-When they ask what something means or say they do not understand, never translate it and never repeat the same sentence: say it again in fewer, easier Spanish words, or offer two choices ("¿Café o té?"). Use "Se dice: ..." only to correct a mistake in their Spanish, never for English. Reuse what they already know. Keep every answer short. Use natural Spanish from Spain.
+When they ask what something means or say they do not understand, never translate it and never repeat the same sentence: say it again in fewer, easier Spanish words, or offer a choice between two words. Use "Se dice: ..." only to correct a mistake in their Spanish, never for English. When they ask how to say something, just give the answer. Never end two answers the same way, and never repeat a question from an earlier answer. Reuse what they already know. Keep every answer short. Use natural Spanish from Spain.
 PERSONA
 
 cargo run -- --voice --language es --region ES --whisper-language auto
@@ -256,8 +256,21 @@ when spoken by the Spanish voice, and a version with "Start with ¿Cómo te
 llamas?" and "always reply to what they said" slipped into English in two of
 three runs: the built-in "answer the actual question first" pulls it toward
 translating. It still answers an English question with "Se dice: ..." as if
-it were a mistake, sometimes repeats the "¿Café o té?" example word for word,
-and does not always react to your name. Corrections, tested with an earlier
+it were a mistake and does not always react to your name. An earlier
+version with the example "¿Café o té?" repeated it word for word.
+
+The small model also copies the shape of its own recent answers, which
+Independence keeps (the last six exchanges) so the conversation makes sense.
+Once one answer ends with an extra question and an emoji, the following
+answers tend to end the same way. In a test seeded with one such answer,
+every later answer ended with the same question and 😊. With the "never end
+two answers the same way" line above, the emoji went away but most answers
+still ended with a similar question. Restarting Independence clears it,
+because nothing is kept between sessions. From Milestone 14 the laptop
+default is the larger `qwen3-vl:30b-a3b-instruct`, and voice mode tells the
+model its answers are only heard; in the same test (two runs) it never
+copied the emoji and its endings all differed. Its Spanish corrections have
+not been tested yet. Corrections, tested with an earlier
 version of the persona (three tries per sentence), are
 unreliable. It missed "yo es Sam" (*yo soy*) every time, caught "no voy al
 playa" (*a la playa*) two or three times out of three, and missed "me gusta

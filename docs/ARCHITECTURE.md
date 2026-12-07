@@ -149,13 +149,14 @@ one Ephemeral session.
 `src/think/mod.rs` contains `OllamaClient` and the `/api/chat` request shape.
 Despite its historical name, it is a strict loopback-only client for the small
 Ollama-compatible protocol Independence uses. It sends an editable system
-prompt from `src/think/teacher.txt` (voice adds `src/think/voice.txt`, asking
-for one to three short spoken sentences), accepted history, current question,
+prompt from `src/think/teacher.txt` (voice adds `src/think/voice.txt`, which
+says the answer is heard and never seen and asks for one to three short spoken
+sentences without emoji, markdown or lists), accepted history, current question,
 and base64 image bytes when present. Typed mode requests a whole answer
 (`stream: false`); voice requests `stream: true` and reads Ollama's
 newline-delimited JSON chunks as they arrive. An answer cut off by the token
 cap (`done_reason: length`) is accepted exactly as produced. The ordinary
-default is `http://127.0.0.1:11434` and `qwen3-vl:4b-instruct`; it disables
+default is `http://127.0.0.1:11434` and `qwen3-vl:30b-a3b-instruct`; it disables
 redirects and ambient proxy routing, and has explicit 2-second connect and
 120-second request timeouts.
 
