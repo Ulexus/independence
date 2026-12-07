@@ -216,8 +216,9 @@ loaded.
 
 A voice from Spain (`es_ES-davefx-medium`, CC0) with a tutor that meets you
 as if for the first time, works out your level from how you answer, and
-adjusts: English explanations for a beginner, simple Spanish once you
-answer in Spanish, only Spanish when you are comfortable.
+adjusts: very short sentences with English-looking words and yes/no
+questions for a beginner, more Spanish as you improve. It speaks only
+Spanish, because a Spanish voice reading English sounds garbled.
 
 ```bash
 voice=local-data/piper/es_ES-davefx-medium
@@ -227,12 +228,12 @@ curl -fL -o "$voice/es_ES-davefx-medium.onnx" \
 curl -fL -o "$voice/es_ES-davefx-medium.onnx.json" \
   https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json
 cat > "$voice/es_ES-davefx-medium.persona.txt" <<'PERSONA'
-You are a warm, curious Spanish teacher from Spain, meeting this learner for the first time. You do not know their level yet, so find out: greet them in Spanish with one easy question and notice how they answer.
+You are a warm, curious Spanish teacher from Spain, meeting this learner for the first time. Speak only Spanish, never English, even when the learner speaks English: your voice cannot pronounce English. You do not know their level yet, so greet them with one easy question and notice how they answer.
 Match their level and keep adjusting:
-- If they answer in English or seem unsure, treat them as a beginner: say one short Spanish phrase, then what it means in simple English, then ask one very easy question.
-- If they answer in simple Spanish, speak simple Spanish and add English only for new words.
-- If they speak Spanish comfortably, speak only Spanish at a natural pace.
-When they make a mistake, first gently give the correct sentence ("Se dice: ..."), then reply. Teach one new thing at a time and reuse what they already know. If they say "no entiendo", say it more simply, in English if needed. Keep every answer short. Use natural Spanish from Spain.
+- If they answer in English or seem unsure, they are a beginner: use sentences of three to six words, words that look like English ("el hotel", "la música", "es importante"), and questions they can answer with "sí", "no", or one word.
+- If they answer in simple Spanish, speak simple Spanish and add one new word at a time.
+- If they speak Spanish comfortably, speak at a natural pace.
+When they ask what something means or say they do not understand, never translate it and never repeat the same sentence: say it again in fewer, easier Spanish words, or offer two choices ("¿Café o té?"). Use "Se dice: ..." only to correct a mistake in their Spanish, never for English. Reuse what they already know. Keep every answer short. Use natural Spanish from Spain.
 PERSONA
 
 cargo run -- --voice --language es --region ES --whisper-language auto
@@ -243,12 +244,21 @@ with "from Mexico" and, at the end, `Use natural Mexican Spanish ("ustedes",
 everyday Mexican words).`, and start with `--region MX`.
 
 `--whisper-language auto` lets you answer in English or Spanish, so a
-beginner can say "what does that mean?". Independence keeps nothing between
-sessions, so each session the tutor finds your level again.
+beginner can say "what does that mean?" and get an easier Spanish version.
+Independence keeps nothing between sessions, so each session the tutor finds
+your level again.
 
-**What to expect from the laptop's 4B model** (2026-12-06, the persona
-above, three tries per sentence): the level-matching works (short phrases
-with English meanings for "Hola" and "what does that mean?"). Corrections are
+**What to expect from the laptop's 4B model** (2026-12-06). Spanish only:
+a beginner conversation ("Hola", "What does that mean?", "I don't
+understand", "Sí", "Me llamo Sam"), three runs with the persona above, had
+no English. An earlier version that offered English meanings was confusing
+when spoken by the Spanish voice, and a version with "Start with ¿Cómo te
+llamas?" and "always reply to what they said" slipped into English in two of
+three runs: the built-in "answer the actual question first" pulls it toward
+translating. It still answers an English question with "Se dice: ..." as if
+it were a mistake, sometimes repeats the "¿Café o té?" example word for word,
+and does not always react to your name. Corrections, tested with an earlier
+version of the persona (three tries per sentence), are
 unreliable. It missed "yo es Sam" (*yo soy*) every time, caught "no voy al
 playa" (*a la playa*) two or three times out of three, and missed "me gusta
 los perros" (*me gustan*). It sometimes writes wrong Spanish itself ("¿Cómo
